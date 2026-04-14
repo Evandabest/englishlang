@@ -1,0 +1,55 @@
+//Example ENGL code as of version 2.5
+                                                                              
+# User Directory App as route                                                
+                                                                            
+This is the main entry point of the app. It lives at the path "/". When it
+loads, it should show the Users Page.                                        
+                                                                            
+---                                                                       
+                                                                                
+# User as model                                                            
+                                                                            
+A user has an id, a name, an email address, and a role. The role is either   
+"admin" or "member". Users also have a profile picture URL and the date their
+account was created.                                                     
+                                                                            
+---                                                                        
+                                                                            
+# User Card as view                                                      
+                                                                            
+Shows a single user's information in a card. Displays their profile picture
+as a circular avatar in the top left, their name in bold next to it, and 
+their email below the name. The role appears as a small badge — gold for  
+admins, grey for members.                                                    
+                                                                            
+The card has a white background, rounded corners, and a soft drop shadow. 
+Hovering over the card lifts it slightly.                                    
+                                                                            
+---                                                                                 
+                                                                            
+# Fetch All Users as action                                                  
+                                                                                
+This runs on the server. It retrieves every user from the database and     
+returns them as a list. If the database is unavailable, log the error and    
+return an empty list rather than throwing.                                   
+                                                                            
+---                                                                          
+                                                                                
+# Users Page as route                                                      
+                                                                                
+The main page at the path "/users". When it loads, fetch all users using     
+Fetch All Users. Display them in a responsive grid — three columns on      
+desktop, two on tablet, one on mobile. Each user gets a User Card.       
+                                                                            
+If there are no users, show a message in the center of the page that reads 
+"No users yet. Add one to get started "                                  
+                                                                            
+---                                                                        
+                                                                            
+# Add User Form as view                                                   
+                                                                                
+A form for creating a new user. It has fields for name, email, and role.     
+The role field is a dropdown with two options: "admin" and "member".      
+                                                                                
+It keeps track of whether the form is currently submitting. While submitting,
+the submit button is disabled and shows a loading spinner. On success, the form clears itself. On failure, it shows an error message below the submit button.                                                                      
