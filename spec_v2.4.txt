@@ -1,0 +1,943 @@
+================================================================================
+  ENGLISH LANGUAGE (.engl) — SPECIFICATION v2.4
+================================================================================
+
+Changes from v2.3:
+  - Corrected submit / grade paper semantics:
+      submit     = full build (transpile + compile to runnable artifact)
+      grade paper = execute / run the already-built artifact
+  - Introduced the Ralph Loop as the build strategy inside submit (Section 6)
+  - Ralph Loop: each section is transpiled in a fresh LLM context window;
+    .engl-cache/ is the memory layer between iterations
+  - Updated REPL state machine to reflect the corrected semantics (Section 10)
+
+--------------------------------------------------------------------------------
+1. OVERVIEW & PHILOSOPHY
+--------------------------------------------------------------------------------
+
+English (.engl) is a programming language where the source code is an essay.
+You write sections and paragraphs describing what you want your app to do, and
+the compiler turns that into working code.
+
+The central design principle of .engl is:
+
+  The programmer should never be thinking about syntax while writing.
+  They should be thinking about their app.
+
+.engl has no required syntax beyond section headings. Everything else — types,
+annotations, parameter names, return values, data shapes — is inferred by the
+LLM from the prose you write.
+
+Two-phase build model:
+  submit      — Build: .engl source → .engl-out/ (transpile) → runnable artifact
+                Driven by the engl compiler + LLM, then the target toolchain.
+  grade paper — Run: launch the already-built artifact.
+
+
+--------------------------------------------------------------------------------
+2. FILE FORMAT
+--------------------------------------------------------------------------------
+
+Source files use the .engl extension. Plain .txt files are also accepted.
+Files are UTF-8 text. That's the only hard requirement.
+
+Every .engl project has a config file at the project root:
+  english.config.json  (see Section 5)
+
+Project directory layout:
+
+  my-app/
+  ├── english.config.json
+  ├── main.engl
+  ├── models/
+  │    └── User.engl
+  ├── actions/
+  │    └── fetchUser.engl
+  ├── components/
+  │    └── UserCard.engl
+  ├── .engl-cache/            <- compiler cache (commit to VCS)
+  └── .engl-out/              <- transpiled source (gitignore)
+
+The programmer never edits .engl-out/. Commit .engl-cache/. Gitignore .engl-out/.
+
+
+--------------------------------------------------------------------------------
+3. SECTIONS & HEADINGS
+--------------------------------------------------------------------------------
+
+A heading names a section. Any of these styles are valid:
+
+  Title: User Profile Card
+  Title: User Profile Card as view
+  # User Profile Card
+  ## User Profile Card
+  Section: User Profile Card
+  User Profile Card:
+
+SECTION TYPES (optional — LLM infers if omitted):
+
+  as view        — a UI component
+  as model       — a data shape
+  as action      — something that does work (API call, DB write, etc.)
+  as route       — a page or URL endpoint
+  as test        — expected behavior / test cases
+  as paragraph   — general logic (default)
+
+Sections are separated by blank lines, a new heading, or --- / === dividers.
+
+
+--------------------------------------------------------------------------------
+4. WRITING THE BODY
+--------------------------------------------------------------------------------
+
+The body of a section is just writing. No required constructs.
+
+4.1 REFERENCES
+  Put a filename or section name in parentheses to declare a dependency:
+    (UserCard)  (components/Nav)  (UserProfile.Fetch)  (@stripe/stripe-js)
+
+4.2 LISTS
+  Dash lists, numbered lists, and key: value pairs are recognized.
+  Or describe the list in prose — both work fine.
+
+4.3 TYPES
+  Always optional. Drop a [Type] hint anywhere if you want to be explicit.
+  The LLM infers types from context if you don't.
+
+4.4 LOGIC & STATE
+  Write conditions, sequences, and state in plain English:
+    If the user is not logged in, send them to the login page.
+    This component keeps track of whether the menu is open.
+    First fetch the data, then render the list.
+
+4.5 ANNOTATIONS
+  Optional. Either style works:
+  Formal:   @async  @server  @client  @pure  @deprecated
+  Natural:  "this runs on the server"  "this is asynchronous"
+
+
+--------------------------------------------------------------------------------
+5. CONFIG FILE — english.config.json
+--------------------------------------------------------------------------------
+
+Minimal config:
+  {
+    "project": { "name": "MyApp" },
+    "target": { "platform": "web" }
+  }
+
+Full config:
+  {
+    "project": {
+      "name": "MyApp",
+      "description": "What this app does.",
+      "version": "0.1.0",
+      "entrypoint": "main.engl"
+    },
+    "target": {
+      "platform": "web",               // "web" | "mobile" | "api" | "cli" | "desktop"
+      "framework": "nextjs",           // inferred from platform if omitted
+      "language": "typescript",        // inferred from platform if omitted
+      "transpileDir": ".engl-out"
+    },
+    "mobile": {
+      "framework": "expo",             // "expo" | "react-native" | "ios" | "android"
+      "platforms": ["ios", "android"]
+    },
+    "compiler": {
+      "model": "claude-opus-4-6",
+      "temperature": 0.2,
+      "verboseOutput": false,
+      "maxRetries": 2                  // retries per Ralph Loop iteration
+    },
+    "cache": {
+      "enabled": true,
+      "dir": ".engl-cache"
+    },
+    "context": {
+      "globalRules": [
+        "Use Tailwind CSS for all styling.",
+        "Use TypeScript strict mode."
+      ]
+    }
+  }
+
+Platform defaults:
+  web     → Next.js, TypeScript
+  mobile  → Expo, TypeScript
+  api     → Node.js + Express, TypeScript
+  cli     → Node.js + Commander, TypeScript
+  desktop → Tauri, TypeScript
+
+
+--------------------------------------------------------------------------------
+6. THE BUILD PIPELINE (submit)
+--------------------------------------------------------------------------------
+
+submit performs a full build: it transpiles all dirty .engl sections into
+target-language source (Phase 1), then runs the target toolchain to produce
+a runnable artifact (Phase 2). When submit completes successfully, the project
+is ready to run with grade paper.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHASE 1 — TRANSPILATION  (Ralph Loop)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Transpilation is driven by a Ralph Loop — an iterative, section-by-section
+build strategy where each iteration runs in a fresh LLM context window.
+
+  WHAT IS A RALPH LOOP?
+
+  A Ralph Loop is an autonomous agent pattern where a task is executed
+  repeatedly in isolated, fresh context windows. Each iteration does one
+  focused unit of work, validates the result, writes output to persistent
+  storage (the memory layer), and exits. The next iteration starts clean,
+  reading only what was written to disk — never accumulating the prior
+  session's tokens or errors in its context.
+
+  In a traditional LLM build, all sections might be compiled in one long
+  conversation. This causes "context rot": errors from early sections bleed
+  into later ones, the model loses track of earlier decisions, and the
+  context window eventually fills up on large projects.
+
+  The Ralph Loop solves this by treating .engl-cache/ as the memory layer.
+  Each iteration picks up from the cache, does exactly one section, writes
+  back to the cache, and resets. The LLM always starts sharp.
+
+  RALPH LOOP STRUCTURE FOR .engl TRANSPILATION:
+
+  Before the loop begins:
+    1. Parse all .engl files in the project → build ASTs
+    2. Resolve the dependency graph → topological sort of all sections
+    3. Compute the dirty set (first compile: all sections; subsequent: changed
+       sections + propagated dependents)
+    4. Write a build plan to .engl-cache/build-plan.json:
+         { "pending": [list of dirty sections in topo order],
+           "done": [],
+           "failed": [] }
+
+  The loop (one iteration per dirty section):
+
+    WHILE pending is not empty:
+
+      ITERATION START (fresh LLM context):
+        - Read build-plan.json → pick the next pending section
+        - Load the section's AST and raw prose from the .engl source file
+        - Load the cached interfaces of all its dependencies from .engl-cache/
+        - Build the LLM prompt:
+            1. Platform context (language, framework, globalRules from config)
+            2. Dependency interfaces (from cache — not from prior LLM context)
+            3. The section's structured hints (lists, annotations, type hints, state)
+            4. The section's full raw prose body
+        - Call the LLM → receive transpiled code + interface summary
+
+      VALIDATION:
+        - Syntax check: does the output parse as valid target-language code?
+        - Import check: are all referenced symbols imported?
+        - If validation fails and retries remain: re-call LLM with error appended,
+          still within the same iteration (same fresh context).
+        - If validation fails after maxRetries: mark section as "failed",
+          write output with a warning comment, continue to next section.
+
+      ITERATION END (persist and reset):
+        - Write transpiled code to .engl-out/<path>
+        - Write cache entry to .engl-cache/sections/<file>__<section>.json
+          (includes: hash, transpiled code, interface summary, timestamp)
+        - Move section from "pending" to "done" (or "failed") in build-plan.json
+        - Exit this iteration's LLM context entirely
+        - Begin next iteration with a completely fresh context window
+
+    END WHILE
+
+  After the loop:
+    - All sections are in "done" or "failed"
+    - .engl-out/ contains target-language source files for every section
+    - Generate barrel index files for each directory
+    - Generate the application root from the entrypoint section
+    - Report a build summary: X sections compiled, Y failed (if any)
+
+  WHY THE CACHE IS THE MEMORY LAYER:
+
+  Between iterations, the only shared state is what lives on disk:
+    - .engl-cache/sections/*.json     — transpiled code + interface summaries
+    - .engl-cache/build-plan.json     — progress tracking (pending/done/failed)
+    - .engl-out/*.ts (or .tsx, etc.)  — emitted target-language files
+
+  No LLM session, token history, or in-memory variable crosses iteration
+  boundaries. This means:
+    - A crash mid-build can be resumed from the last completed section
+    - Each section's LLM call is fully reproducible from its source + cache
+    - Large projects (hundreds of sections) compile without hitting context limits
+    - Failed sections don't poison the context for subsequent ones
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHASE 2 — TARGET COMPILATION
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+After the Ralph Loop completes, .engl-out/ contains valid target-language
+source. The engl compiler invokes the target toolchain automatically as part
+of submit — the programmer does not need to run it manually:
+
+  web (Next.js):          next build
+  mobile (Expo):          expo export  (or expo build for production)
+  mobile (React Native):  react-native bundle
+  api (Node.js):          tsc
+  cli:                    tsc && pkg
+  desktop (Tauri):        tauri build
+
+If Phase 2 fails (e.g. a TypeScript type error in generated code), submit
+reports the error and stays in the SUBMITTED state. The programmer can
+investigate via engl explain <section>, fix the prose, and resubmit.
+
+The build artifact lives in the platform's standard output directory:
+  Next.js → .next/
+  Expo    → dist/
+  tsc     → dist/
+
+grade paper knows where to find the artifact for each platform.
+
+
+--------------------------------------------------------------------------------
+7. CACHE
+--------------------------------------------------------------------------------
+
+  .engl-cache/
+  ├── manifest.json            <- compiler version + config fingerprint
+  ├── build-plan.json          <- Ralph Loop progress (pending/done/failed)
+  └── sections/
+       └── <file>__<section>.json
+
+manifest.json:
+  {
+    "compilerVersion": "0.4.0",
+    "configHash": "<sha256 of english.config.json>",
+    "targetLanguage": "typescript",
+    "framework": "nextjs",
+    "lastFullBuild": "<ISO timestamp>"
+  }
+
+build-plan.json (written at the start of each submit, updated per iteration):
+  {
+    "submittedFile": "main.engl",
+    "startedAt": "<ISO timestamp>",
+    "pending": ["models/User", "actions/fetchUser"],
+    "done":    ["components/UserCard"],
+    "failed":  []
+  }
+
+Per-section cache entry:
+  {
+    "hash": "<sha256 of raw prose body>",
+    "sectionType": "view",
+    "transpiledCode": "...",
+    "interface": {
+      "exports": ["UserCard"],
+      "signatures": ["UserCard(props: { user: User }): JSX.Element"]
+    },
+    "dependencies": ["models/User"],
+    "transpiledAt": "<ISO timestamp>"
+  }
+
+Full cache invalidation (all sections re-enter the Ralph Loop) when:
+  - compilerVersion changes
+  - configHash changes (any config field changed)
+  - targetLanguage or framework changes
+
+Commit .engl-cache/ to VCS. Gitignore .engl-out/.
+
+
+--------------------------------------------------------------------------------
+8. HOW THE PARSER READS YOUR PROSE
+--------------------------------------------------------------------------------
+
+The parser is a generous reader. It extracts signal when present and passes
+everything else as raw prose. Nothing is required. The parser never fails.
+
+HEADINGS:
+  Title: <name> [as <type>]   # <name>   ## <name>
+  Section: <name>             <Name>:    (capitalized line ending in colon)
+
+TYPE HINTS (optional, inline):
+  [String]  [Number]  [Boolean]  [List of X]  [Optional X]  [Map of X to Y]
+
+ANNOTATIONS (either style):
+  @async / "this is asynchronous" / "runs asynchronously"
+  @server / "this runs on the server" / "server-side only"
+  @client / "this runs in the browser" / "client-side"
+  @pure   / "this has no side effects"
+  @deprecated / "this is deprecated"
+
+REFERENCES:
+  (FileName)  (path/to/File)  (File.Section)  (@package)
+
+LISTS:   - dash items,  1. numbered items,  key: value pairs
+STATE:   "keeps track of"  "remembers"  "stores"  "holds"  "tracks whether"
+CONDITIONS:  "if X, Y"  "when X, Y"  "unless X, Y"  "otherwise, Y"
+SEQUENCES:   "first"  "then"  "next"  "after that"  "finally"
+
+
+--------------------------------------------------------------------------------
+9. SYNTAX HIGHLIGHTING
+--------------------------------------------------------------------------------
+
+9.1 TOKEN CATEGORIES & COLORS
+
+  SECTION_HEADING
+    What:   The full heading line (Title:, #, ##, Section:, or Name:)
+    Color:  Bold, accent color (deep blue or indigo)
+
+  SECTION_TYPE
+    What:   The type keyword after "as" (view, model, action, route, test)
+    Color:  Muted teal or green
+
+  REFERENCE
+    What:   (FileName), (path/to/File), (@package) in body text
+    Color:  Underlined, medium blue (like a hyperlink)
+
+  ANNOTATION_FORMAL
+    What:   @async, @server, @client, @pure, @deprecated
+    Color:  Muted orange or amber
+
+  ANNOTATION_NATURAL
+    What:   Recognized phrases: "this runs on the server", "this is async", etc.
+    Color:  Same muted orange, italic
+
+  TYPE_HINT
+    What:   [Type] expressions: [String], [List of User], [Optional X]
+    Color:  Soft purple or violet
+
+  LIST_MARKER
+    What:   Leading - and 1. in list items
+    Color:  Light grey (dimmed — the content matters, not the marker)
+
+  LABEL_KEY
+    What:   The key in a key: value pair on its own line
+    Color:  Medium grey, slightly bold
+
+  SEPARATOR
+    What:   --- or === used as section dividers
+    Color:  Light grey
+
+  INCLUDE_KEYWORD
+    What:   The word "include" in include (file) directives
+    Color:  Same muted orange as ANNOTATION_FORMAL
+
+  PROSE
+    What:   All other body text
+    Color:  Default foreground (no highlight) — reads like a document
+
+9.2 EXAMPLE
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  [HEADING bold blue]  Title: User Card  [TYPE teal] as view     │
+  │                                                                 │
+  │  Shows a single [REF blue underline](User)'s name and email.   │
+  │  [ANNO orange italic] This runs in the browser.                │
+  │                                                                 │
+  │  Accepts a [TYPE purple][User] as a prop. The card has a white  │
+  │  background and rounded corners.                                │
+  │                                                                 │
+  │  Fields:                                                        │
+  │  [MARKER grey]- name: shown in large bold text                 │
+  │  [MARKER grey]- email: shown below the name                    │
+  │                                                                 │
+  │  [SEP grey]---                                                  │
+  │                                                                 │
+  │  [HEADING bold blue]  Title: Fetch User  [TYPE teal] as action  │
+  │  [ANNO orange]@async                                            │
+  │  [ANNO orange]@server                                           │
+  └─────────────────────────────────────────────────────────────────┘
+
+9.3 GRAMMAR FILE
+
+  Distributed as:
+    - engl.tmLanguage.json  (TextMate grammar — VS Code, Sublime, etc.)
+    - grammar.js            (Tree-sitter grammar — Neovim, Helix, etc.)
+
+  TextMate scope names:
+    entity.name.section.engl          — SECTION_HEADING
+    storage.type.section.engl         — SECTION_TYPE
+    variable.other.reference.engl     — REFERENCE
+    keyword.control.annotation.engl   — ANNOTATION_FORMAL
+    comment.line.annotation.engl      — ANNOTATION_NATURAL
+    support.type.hint.engl            — TYPE_HINT
+    punctuation.definition.list.engl  — LIST_MARKER
+    variable.other.label.engl         — LABEL_KEY
+    meta.separator.engl               — SEPARATOR
+    keyword.control.include.engl      — INCLUDE_KEYWORD
+
+
+--------------------------------------------------------------------------------
+10. THE REPL
+--------------------------------------------------------------------------------
+
+The engl REPL is the primary interface for building and running .engl projects.
+Start it from the project root:
+
+  $ engl
+
+  engl>
+
+The REPL maintains session state: what was last submitted, whether the build
+succeeded, and whether the app is currently running.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+10.1 COMMANDS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+SUBMIT <file>
+  Performs a full build: runs the Ralph Loop to transpile all dirty sections,
+  then invokes the target toolchain to compile the runnable artifact.
+  If omitted, the file argument defaults to the entrypoint in english.config.json.
+
+  Usage:
+    engl> submit main.engl
+    engl> submit components/UserCard.engl
+    engl> submit                            (uses config entrypoint)
+
+  The REPL shows the Ralph Loop progress section by section:
+
+    engl> submit main.engl
+    Submitting main.engl...
+
+    Transpiling (Ralph Loop):
+      [ 1 / 4 ]  models/User             ✓
+      [ 2 / 4 ]  actions/fetchUser       ✓
+      [ 3 / 4 ]  components/UserCard     ✓
+      [ 4 / 4 ]  app/page                ✓
+    Transpilation complete.
+
+    Building (next build)...
+    ✓ Build complete.
+
+    Paper submitted. Run "grade paper" to run the app.
+
+  On incremental submit (some sections cached):
+
+    engl> submit main.engl
+    Submitting main.engl...
+
+    Transpiling (Ralph Loop):
+      [ 1 / 4 ]  models/User             — cached
+      [ 2 / 4 ]  actions/fetchUser       — cached
+      [ 3 / 4 ]  components/UserCard     ✓  (changed)
+      [ 4 / 4 ]  app/page                ✓  (dependency changed)
+    Transpilation complete.
+
+    Building (next build)...
+    ✓ Build complete.
+
+    Paper submitted. Run "grade paper" to run the app.
+
+  If a section fails validation after retries, it is flagged but the loop
+  continues. The build still attempts Phase 2:
+
+      [ 3 / 4 ]  components/UserCard     ⚠  written with warnings
+
+  If the target toolchain (Phase 2) fails:
+
+    Building (next build)...
+    ✗ Build failed. See errors above.
+    Tip: run "explain UserCard" to inspect the transpiled output.
+
+  A failed build leaves the session in the SUBMITTED state.
+  grade paper will not run until the build succeeds.
+
+  If the build was interrupted mid-loop (crash, Ctrl+C), the next submit
+  automatically resumes from the last completed section by reading
+  .engl-cache/build-plan.json.
+
+---
+
+GRADE PAPER
+  Executes the already-built artifact. Requires a successful submit first.
+
+  Usage:
+    engl> grade paper
+
+  If nothing has been submitted (or the last build failed):
+
+    engl> grade paper
+    No paper to grade. Run "submit <file>" first.
+
+  If a successful build exists, the REPL launches the app and reports where
+  to find it:
+
+  WEB (Next.js):
+    engl> grade paper
+    Starting app...
+    ▶ next start
+
+    See paper at http://localhost:3000
+
+  MOBILE (Expo):
+    engl> grade paper
+    Starting app...
+    ▶ expo start
+
+    See paper on iOS Simulator
+    See paper on Android Emulator
+
+    If a physical device is connected:
+    See paper on iPhone (Evan's iPhone)
+
+  MOBILE (Native — iOS):
+    engl> grade paper
+    Starting app...
+    ▶ xcrun simctl launch
+
+    See paper on iPhone 15 Simulator
+
+  MOBILE (Native — Android):
+    engl> grade paper
+    Starting app...
+    ▶ adb shell am start
+
+    See paper on Pixel 7 Emulator
+
+  API / CLI:
+    engl> grade paper
+    Starting app...
+    ▶ node dist/index.js
+
+    See paper at http://localhost:8080
+
+  DESKTOP (Tauri / Electron):
+    engl> grade paper
+    Starting app...
+
+    See paper in desktop window
+
+  If the app crashes on launch:
+
+    engl> grade paper
+    Starting app...
+    ✗ App exited with error. See output above.
+
+---
+
+OTHER REPL COMMANDS
+
+  status
+    Shows session state: what was submitted, build result, whether app is running.
+
+    engl> status
+    Submitted:   main.engl  (3 minutes ago)  ✓ build successful
+    Running:     http://localhost:3000
+    Sections:    6 clean, 0 dirty, 0 failed
+
+  resubmit
+    Re-runs submit on the last submitted file. Useful after editing .engl files.
+
+    engl> resubmit
+
+  retract
+    Stops the running app and clears the submitted state.
+    grade paper will print "No paper to grade" until the next submit.
+
+    engl> retract
+    App stopped. Paper retracted.
+
+  clean
+    Clears .engl-cache/ and .engl-out/. The next submit starts the Ralph Loop
+    from scratch with a fresh context for every section.
+
+    engl> clean
+    Cache and output cleared.
+
+  explain <section>
+    Shows how a section was interpreted: structured hints, the LLM prompt used,
+    transpiled output, and validation result.
+
+    engl> explain UserCard
+    Section:   components/UserCard  (view)
+    Status:    clean (cached, 5 min ago)
+    Hints:     refs: ["User"], annotations: ["@client"], state: ["menuOpen"]
+    Output:    .engl-out/components/UserCard.tsx
+
+  help
+    Lists all available commands.
+
+  exit / quit
+    Exits the REPL. Running app is left running unless --stop is passed.
+
+    engl> exit --stop
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+10.2 REPL STATE MACHINE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  States:
+    IDLE        — nothing built. grade paper → "No paper to grade."
+    BUILDING    — Ralph Loop in progress (submit is running).
+    BUILT       — build succeeded. grade paper will launch the app.
+    BUILD_FAIL  — build failed. grade paper → "No paper to grade."
+    RUNNING     — app is live. grade paper re-launches if called again.
+
+  Transitions:
+
+    IDLE        ──[submit]──────────────────► BUILDING
+    BUILDING    ──[loop complete, ✓]─────────► BUILT
+    BUILDING    ──[loop complete, ✗]─────────► BUILD_FAIL
+    BUILT       ──[grade paper]─────────────► RUNNING
+    RUNNING     ──[retract]─────────────────► IDLE
+    BUILD_FAIL  ──[retract]─────────────────► IDLE
+    BUILD_FAIL  ──[submit (retry)]──────────► BUILDING
+    BUILT       ──[submit (resubmit)]────────► BUILDING
+    RUNNING     ──[submit (resubmit)]────────► BUILDING  (app keeps running
+                                                          during rebuild;
+                                                          restarts on grade paper)
+
+  grade paper from IDLE or BUILD_FAIL:
+    → "No paper to grade. Run \"submit <file>\" first."
+
+  Formally:
+    State ::= Idle
+            | Building(file, plan)
+            | Built(file, artifact_path)
+            | BuildFail(file, errors)
+            | Running(file, artifact_path, url_or_device)
+
+    transition(Idle,          submit(f))      = Building(f, build_plan(f))
+    transition(Building(f,p), loop_done(✓))   = Built(f, artifact(f))
+    transition(Building(f,p), loop_done(✗))   = BuildFail(f, errors)
+    transition(Built(f,a),    grade_paper)    = Running(f, a, launch(a))
+    transition(Running(_,_,_),retract)        = Idle
+    transition(BuildFail(_,_),retract)        = Idle
+    transition(Running(f,a,_),grade_paper)    = Running(f, a, relaunch(a))
+    transition(_,             grade_paper)    = _ + print "No paper to grade."
+
+
+--------------------------------------------------------------------------------
+11. FORMAL SEMANTICS (LOOSE LAMBDA CALCULUS)
+--------------------------------------------------------------------------------
+
+11.1 TYPES
+
+  T ::= Prose | Code(L) | Interface | Artifact | τ → τ | [τ] | τ? | Unit
+
+  All type annotations in .engl source are optional surface hints forwarded
+  to the LLM as context only. There is no compile-time type checking in engl.
+
+11.2 TERMS
+
+  e ::= x                       variable (named section)
+      | prose(s)                 raw English text
+      | ref(f, s)                reference to section s in file f
+      | hint(τ, e)               optional type hint (surface annotation)
+      | llm(e, ctx)              transpile prose e with context ctx → Code(L)
+      | cache(h, e)              use cached value if hash h unchanged, else eval e
+      | emit(e, path)            write Code(L) to .engl-out/path
+      | build(dir, platform)     invoke target toolchain → Artifact
+      | run(artifact, platform)  execute artifact → RunResult (see paper at _)
+
+11.3 REDUCTION RULES
+
+  δ  llm(prose(s), ctx)   →  Code(generate(s, ctx))
+                              Each call runs in a fresh LLM context window.
+                              ctx is loaded from cache, not from prior calls.
+
+  η  hint(τ, e)           →  e    (τ forwarded into ctx of enclosing llm)
+
+  γ  cache(h, e)          →  cached_val(h)   if cache[h] valid (hash unchanged)
+     cache(h, e)          →  e               otherwise (first compile or changed)
+
+  ρ  ref(f, s)            →  interface_of(f, s)   loaded from .engl-cache/
+
+  ε  emit(Code(c), path)  →  write(c, ".engl-out/" ++ path);  Unit
+
+  β  build(dir, platform) →  exec(toolchain(platform), dir);  Artifact
+
+  κ  run(a, platform)     →  exec(launcher(platform), a);  RunResult
+
+11.4 RALPH LOOP AS ITERATED REDUCTION
+
+  The Ralph Loop is the evaluation strategy for Phase 1. It is a sequence of
+  isolated δ-reduction steps, each starting from a fresh evaluation context:
+
+    ralph_loop(sections, cache) =
+      if sections = []  then  cache
+      else
+        let s   = head(sections)
+        let ctx = load_context(s, cache)          -- read from disk, not memory
+        let h   = hash(s.prose)
+        let c   = eval_fresh(cache(h, llm(prose(s.prose), ctx)))
+                  -- eval_fresh: new LLM context window per call
+        let cache' = write_cache(cache, s, c)     -- persist before moving on
+        ralph_loop(tail(sections), cache')
+
+  Each call to eval_fresh is independent. No token history crosses between
+  sections. The cache parameter is the file-system state, not an in-memory
+  accumulator — it is read from and written to disk on every iteration.
+
+11.5 THERE ARE NO TYPE ERRORS
+
+  engl has no type checker. Type hints are string annotations forwarded to
+  the LLM. The only diagnostics the compiler emits are:
+    - Broken reference (warning): a (file) or (section) that does not exist
+    - Circular dependency (warning): compiler picks a resolution order
+    - LLM output fails validation after maxRetries (warning comment in output)
+
+  The target language's type checker (tsc, etc.) runs in Phase 2 (build) and
+  is the final correctness gate.
+
+
+--------------------------------------------------------------------------------
+12. EXAMPLE .engl PROGRAM & REPL SESSION
+--------------------------------------------------------------------------------
+
+=== file: models/User.engl ===
+
+# User
+
+A user has an id, a name, an email address, and a role (either "admin" or
+"member"). Users also have a creation date.
+
+
+=== file: actions/fetchUser.engl ===
+
+# Fetch User
+
+Given a user's id, look them up in the database and return their full (User)
+record. If no user exists, return null. This runs on the server.
+
+
+=== file: components/UserCard.engl ===
+
+# User Card as view
+
+Shows a single (User)'s information in a card. Displays their name at the top,
+their email below, and a small badge for their role. Admin users get a gold
+badge, members get a grey one. White background, rounded corners, soft shadow.
+
+
+=== file: app/page.engl ===
+
+# Users Page as route
+
+The main page at "/users". Fetches all users using (fetchUser) and renders
+them in a responsive grid, one (UserCard) per user. If there are none, show
+"No users yet." in the center.
+
+
+=== REPL SESSION ===
+
+  $ engl
+  English v0.4.0  —  project: UserDirectory (web / nextjs)
+  Type "help" for available commands.
+
+  engl> submit
+  Submitting main.engl...
+
+  Transpiling (Ralph Loop):
+    [ 1 / 4 ]  models/User             ✓
+    [ 2 / 4 ]  actions/fetchUser       ✓
+    [ 3 / 4 ]  components/UserCard     ✓
+    [ 4 / 4 ]  app/page                ✓
+  Transpilation complete.
+
+  Building (next build)...
+  ✓ Build complete.
+
+  Paper submitted. Run "grade paper" to run the app.
+
+  engl> grade paper
+  Starting app...
+  ▶ next start
+
+  See paper at http://localhost:3000
+
+  engl> status
+  Submitted:   main.engl  (just now)  ✓ build successful
+  Running:     http://localhost:3000
+  Sections:    4 clean, 0 dirty, 0 failed
+
+  [ programmer edits components/UserCard.engl ]
+
+  engl> resubmit
+  Resubmitting main.engl...
+
+  Transpiling (Ralph Loop):
+    [ 1 / 4 ]  models/User             — cached
+    [ 2 / 4 ]  actions/fetchUser       — cached
+    [ 3 / 4 ]  components/UserCard     ✓  (changed)
+    [ 4 / 4 ]  app/page                — cached
+  Transpilation complete.
+
+  Building (next build)...
+  ✓ Build complete.
+
+  Paper submitted. Run "grade paper" to run the app.
+
+  engl> grade paper
+  Starting app...
+  ▶ next start
+
+  See paper at http://localhost:3000
+
+  engl> retract
+  App stopped. Paper retracted.
+
+  engl> grade paper
+  No paper to grade. Run "submit <file>" first.
+
+  engl> exit
+
+
+--------------------------------------------------------------------------------
+13. CLI (NON-INTERACTIVE)
+--------------------------------------------------------------------------------
+
+  engl build              — full build (same as REPL submit)
+  engl build --clean      — clear cache, rebuild everything from scratch
+  engl build --verbose    — show LLM reasoning per Ralph Loop iteration
+  engl run                — full build then run (submit + grade paper in one)
+  engl check              — check for broken references, no codegen
+  engl init               — scaffold a new project
+  engl watch              — watch .engl files, rebuild on change, relaunch
+
+
+--------------------------------------------------------------------------------
+14. FUTURE DIRECTIONS
+--------------------------------------------------------------------------------
+
+WATCH MODE IN REPL
+  A watch command that monitors .engl files and automatically resubmits and
+  restarts the running app when files change.
+
+  engl> watch
+  Watching for changes. Edit your .engl files.
+  [ components/UserCard.engl changed ]
+    Ralph Loop: recompiling  components/UserCard   ✓
+    Rebuilding...  ✓
+  App restarted at http://localhost:3000
+
+PARALLEL RALPH LOOP
+  Sections with no dependencies between them can be transpiled in parallel
+  (separate LLM calls running concurrently), with the loop coordinating
+  writes to .engl-cache/ as each finishes. This speeds up first compiles
+  on large projects significantly.
+
+NATURAL LANGUAGE REFERENCES
+  Resolve section names by similarity — writing "the user card" finds
+  "User Card" automatically.
+
+MULTI-TARGET OUTPUT
+  grade paper web  /  grade paper mobile to run different targets from the
+  same .engl source.
+
+ENGL STANDARD LIBRARY
+  Pre-written .engl files for auth, payments, file uploads, etc.
+  Referenced as (@engl/auth), (@engl/stripe).
+
+EDITOR TOOLING
+  VS Code extension: split pane (prose left, transpiled code right),
+  reference completion, go-to-transpiled-code from headings.
+
+BIDIRECTIONAL FLOW
+  Edit .engl-out/ manually and sync the change back to .engl prose as a
+  natural-language description of what changed.
+
+================================================================================
+  END OF SPECIFICATION v2.4
+================================================================================

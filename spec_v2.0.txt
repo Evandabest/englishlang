@@ -1,0 +1,748 @@
+================================================================================
+  ENGLISH LANGUAGE (.engl) — SPECIFICATION v2
+================================================================================
+
+--------------------------------------------------------------------------------
+1. OVERVIEW & PHILOSOPHY
+--------------------------------------------------------------------------------
+
+English (.engl) is a programming language where source code is written as
+natural English prose — essays, paragraphs, and structured writing — and
+compiled into runnable software via an LLM-backed compiler. The core thesis is
+that human intent, expressed clearly in writing, is the most natural unit of
+computation. The compiler's job is to faithfully translate that intent into
+working code.
+
+An .engl program reads like a technical document or essay. It can be understood
+by a non-programmer. But it is also precise enough to be compiled into a real
+application. The more granularly a programmer breaks up their writing into
+titled sections, the more control they have over the generated output.
+
+The language is not a prompt. It is a structured document format with defined
+semantics, an AST, primitives, a dependency graph, and a formal type system.
+LLM generation is a compiler backend, not the language itself.
+
+
+--------------------------------------------------------------------------------
+2. FILE FORMAT
+--------------------------------------------------------------------------------
+
+Source files use the .engl extension. Plain .txt files are also accepted for
+compatibility, though .engl is canonical.
+
+Files are UTF-8 encoded. Line endings are LF or CRLF (normalized to LF).
+
+A file is composed of one or more Sections. Each Section begins with a Title
+declaration and is followed by a Body. Sections may be separated by blank lines.
+
+Every .engl project has a single config file at the project root:
+  english.config.json  (see Section 6)
+
+File references use parentheses notation inline: (filename) or (path/to/file).
+The .engl extension is implied for unqualified names.
+
+
+--------------------------------------------------------------------------------
+3. KEYWORDS & AST NODE TYPES
+--------------------------------------------------------------------------------
+
+The parser recognizes the following keyword patterns:
+
+  Title: <name> [as <type>]
+
+  "Title:" is the only hard keyword in the language. Everything following it
+  on the same line is the section name, and an optional "as <type>" qualifier
+  declares the section type. If no type is given, it defaults to "paragraph".
+
+SECTION TYPES:
+
+  paragraph   — A general-purpose function. Receives inputs, produces outputs.
+                This is the default type. Maps to a function, method, or module
+                in the target language.
+
+  view        — A frontend UI component. Maps to a React/SwiftUI/etc. component.
+                The body describes the visual structure, interactions, and data
+                it displays. The compiler generates the component code.
+
+  model       — A data shape or schema. Describes the fields, types, and
+                relationships of a piece of data in plain English. Maps to a
+                class, struct, interface, or database schema.
+
+  action      — A side-effectful operation: API call, database write, file I/O.
+                Describes what happens, to what, under what conditions.
+                Maps to a server action, API route handler, or async function.
+
+  route       — A URL route and its behavior. Describes what URL it handles,
+                what it shows, and what data it needs. Maps to a Next.js page or
+                API route, a mobile screen, etc.
+
+  style       — Visual design tokens or component styling rules. Describes
+                appearance in plain language. Maps to CSS, Tailwind classes,
+                or StyleSheet objects.
+
+  config      — Inline configuration for a specific section. Describes settings,
+                environment variables, or initialization behavior.
+
+  test        — A description of expected behavior. Maps to a test suite.
+                Written as assertions in plain language: "it should...",
+                "when X, expect Y".
+
+Example:
+
+  Title: User Profile Card as view
+
+  This card displays the user's name, avatar, and a short biography. It has
+  a follow button that becomes disabled once pressed. The card has a subtle
+  drop shadow and rounded corners, and the avatar is circular.
+
+  ---
+
+  Title: Fetch User Data as action
+
+  This action retrieves a user's data from the database using their unique ID.
+  If the user is not found, it returns null. It should handle connection errors
+  gracefully by logging the error and returning null rather than throwing.
+
+
+--------------------------------------------------------------------------------
+4. PRIMITIVES
+--------------------------------------------------------------------------------
+
+Primitives are structural constructs that the parser recognizes beyond raw prose.
+They give the programmer explicit control over data shapes and logic flow without
+leaving English.
+
+4.1 LISTS
+
+  Unordered list — lines beginning with a dash:
+    - Item one
+    - Item two
+    - Item three
+
+  Ordered list — lines beginning with a number and period:
+    1. First step
+    2. Second step
+    3. Third step
+
+  Labeled list (key-value pairs) — colon-separated inline:
+    name: the user's full name
+    email: the user's email address
+    role: either "admin" or "member"
+
+  Labeled lists inside a model section map directly to fields. Inside a
+  paragraph section they map to named parameters or a structured return type.
+
+4.2 CONDITIONS
+
+  Conditional logic is expressed with natural language patterns. The parser
+  recognizes:
+    "if <condition>, <consequence>"
+    "when <condition>, <consequence>"
+    "unless <condition>, <consequence>"
+    "otherwise, <fallback>"
+
+  Example:
+    If the user is not authenticated, redirect them to the login page.
+    Otherwise, show their dashboard.
+
+4.3 SEQUENCES
+
+  Sequential steps are recognized via transitional phrases:
+    "first...", "then...", "next...", "finally...", "after that..."
+    "before X, do Y", "once X is done, proceed to Y"
+
+  These map to sequential statements or promise chains in the output.
+
+4.4 STATE DECLARATIONS
+
+  Inside a view section, state is declared with natural language:
+    "This view keeps track of..."
+    "It stores..."
+    "The component remembers..."
+
+  Example:
+    This view keeps track of whether the modal is open. It also stores the
+    currently selected item.
+
+  Maps to: useState hooks, reactive variables, or equivalent.
+
+4.5 TYPE HINTS
+
+  Inline type hints use square brackets:
+    [String], [Number], [Boolean], [List of X], [Map of X to Y], [Optional X]
+
+  Example:
+    This action accepts a user ID [String] and returns a profile object [Model:
+    User] or null if not found.
+
+4.6 CONSTANTS & LITERALS
+
+  Quoted strings are string literals: "hello world"
+  Numbers written out as numerals are numeric literals: 42, 3.14
+  Boolean values: true, false (case-insensitive)
+
+4.7 ANNOTATIONS
+
+  Annotations modify compilation behavior. They appear on their own line,
+  starting with @:
+
+    @cache           — cache this section's output aggressively
+    @pure            — this section has no side effects
+    @async           — this section is asynchronous
+    @server          — runs only on the server (for web projects)
+    @client          — runs only on the client
+    @deprecated      — marks a section as deprecated; compiler emits a warning
+    @param <name>    — explicitly names an input parameter
+    @returns         — explicitly describes the return value
+
+
+--------------------------------------------------------------------------------
+5. REFERENCES & IMPORTS
+--------------------------------------------------------------------------------
+
+5.1 FILE REFERENCES
+
+  A file is referenced inline by placing the filename in parentheses:
+    (UserCard)       references UserCard.engl in the same directory
+    (components/Nav) references components/Nav.engl
+
+  A reference means: "the section described in that file is a dependency of
+  this section." The compiler resolves the dependency graph and ensures
+  referenced files are compiled first.
+
+  Example:
+    Title: Dashboard as view
+
+    The dashboard shows the navigation bar (Nav) at the top. Below it, a grid
+    of summary cards (SummaryCard) displays the user's recent activity. At
+    the bottom is the footer (Footer).
+
+  This generates a view that imports and renders Nav, SummaryCard, and Footer.
+
+5.2 SECTION REFERENCES
+
+  You can reference a specific section within a file using a dot:
+    (UserProfile.FetchUser)  references the "FetchUser" section of UserProfile.engl
+
+5.3 EXTERNAL REFERENCES
+
+  External packages or libraries are referenced with the @ prefix in parens:
+    (@react), (@lodash), (@stripe/stripe-js)
+
+  These are treated as external dependencies. The compiler includes the
+  appropriate imports in the generated output.
+
+5.4 INLINE EMBEDDINGS
+
+  To embed the full contents of another file at a point in this file, use:
+    include (filename)
+
+  This is a static textual inclusion, resolved before AST construction.
+
+
+--------------------------------------------------------------------------------
+6. CONFIG FILE — english.config.json
+--------------------------------------------------------------------------------
+
+The project config file lives at the root of every .engl project. It is JSON.
+
+{
+  "project": {
+    "name": "MyApp",
+    "description": "A short description of the project.",
+    "version": "0.1.0",
+    "entrypoint": "main.engl"
+  },
+
+  "target": {
+    "platform": "web",              // "web" | "mobile" | "api" | "cli" | "desktop"
+    "framework": "nextjs",          // auto-selected if omitted; platform-specific
+    "language": "typescript",       // "typescript" | "javascript" | "swift" | "kotlin"
+    "outputDir": "./generated"
+  },
+
+  "mobile": {
+    "framework": "react-native",    // "react-native" | "expo" | "ios-native" | "android-native"
+    "platforms": ["ios", "android"]
+  },
+
+  "compiler": {
+    "model": "claude-opus-4-6",     // LLM model to use for generation
+    "temperature": 0.2,             // lower = more deterministic output
+    "strictMode": false,            // if true, ambiguous sections fail instead of best-guessing
+    "verboseOutput": false,         // if true, compiler logs reasoning per section
+    "maxRetries": 2                 // how many times to retry a failed generation
+  },
+
+  "cache": {
+    "enabled": true,
+    "dir": ".engl-cache",
+    "strategy": "content-hash"      // "content-hash" | "timestamp"
+  },
+
+  "dependencies": {
+    // External packages the compiler should assume are available
+    "react": "^18.0.0",
+    "next": "^14.0.0"
+  },
+
+  "context": {
+    // Additional context injected into every LLM generation prompt
+    "globalRules": [
+      "Always use TypeScript strict mode.",
+      "Prefer functional components.",
+      "Use Tailwind CSS for styling."
+    ]
+  }
+}
+
+Platform default frameworks:
+  web     → Next.js (App Router)
+  mobile  → React Native / Expo
+  api     → Node.js + Express (or Next.js API routes if platform is "web")
+  cli     → Node.js + Commander
+  desktop → Electron or Tauri
+
+
+--------------------------------------------------------------------------------
+7. COMPILATION PIPELINE
+--------------------------------------------------------------------------------
+
+The .engl compiler operates in six stages:
+
+STAGE 1 — LEXING
+  The lexer scans the source file character by character and produces a flat
+  token stream. Token types:
+    TITLE_KW    — the literal "Title:"
+    IDENTIFIER  — a sequence of word characters (section names, type names)
+    AS_KW       — the literal "as"
+    TYPE        — a recognized section type keyword
+    ANNOTATION  — @-prefixed annotation token
+    REF         — (filename) or (filename.section)
+    LIST_ITEM   — a line starting with - or a numeral+period
+    LABEL       — a "key: value" pair line
+    PROSE       — any line not matching the above patterns
+    BRACKET     — [TypeHint] tokens
+    EOF
+
+STAGE 2 — PARSING (AST CONSTRUCTION)
+  The parser builds a tree of Section nodes from the token stream.
+
+  Document
+  └── Section[]
+       ├── name: String
+       ├── type: SectionType
+       ├── annotations: Annotation[]
+       ├── body: BodyNode[]
+       │    ├── ProseNode (raw text)
+       │    ├── ListNode (ordered | unordered | labeled)
+       │    ├── ConditionNode (if/when/unless + consequence + fallback)
+       │    ├── SequenceNode (first/then/finally steps)
+       │    ├── StateNode (keeps track of / stores)
+       │    ├── RefNode (file or section reference)
+       │    └── AnnotationNode
+       └── deps: RefNode[]   (collected from body)
+
+STAGE 3 — DEPENDENCY RESOLUTION
+  The compiler builds a directed acyclic dependency graph across all .engl files
+  in the project, where edges are references. It performs a topological sort to
+  determine compilation order. Circular dependencies emit an error.
+
+  If "include (file)" directives are present, they are inlined here before
+  the downstream stages see the AST.
+
+STAGE 4 — CHANGE DETECTION
+  Each Section is hashed (content hash of its raw text body). Hashes are
+  compared against the cache (.engl-cache/).
+
+  A section is DIRTY if:
+    - Its hash differs from the cached hash, OR
+    - Any of its direct dependencies are DIRTY (interface propagation), OR
+    - No cache entry exists.
+
+  A section is CLEAN if none of the above are true. Clean sections skip
+  Stages 5 and 6 — their previously generated code is reused.
+
+  Interface propagation: if a dirty section's exported interface changes
+  (different function signatures, component props, model fields) as determined
+  by diffing the previous and new generated code, all sections that depend on
+  it are also marked dirty.
+
+STAGE 5 — LLM CODE GENERATION
+  For each dirty section, the compiler constructs an LLM prompt containing:
+    1. System context: target platform, framework, language, global rules from config
+    2. Project context: names and interfaces of all already-compiled dependencies
+    3. The section's AST rendered as structured text
+    4. The section type and any annotations
+    5. Interfaces of any referenced files/sections
+
+  The LLM is asked to produce:
+    - The generated code for this section
+    - A brief interface summary (exported names, prop types, function signatures)
+      stored back to cache for use by dependent sections
+
+  The compiler validates the generated code:
+    - Syntax check (language-specific parser)
+    - Import resolution (all referenced identifiers are imported)
+    - Type check (if TypeScript: tsc --noEmit)
+    If validation fails, the compiler retries up to config.compiler.maxRetries,
+    appending the error output to the prompt as correction context.
+
+STAGE 6 — EMIT
+  The compiler writes the generated files to config.target.outputDir, mirroring
+  the .engl directory structure. Each section maps to either:
+    - A file (if it is a top-level section or a route)
+    - An exported symbol within a file (if it is a subsection)
+
+  An index/barrel file is generated for each directory.
+  The entrypoint file (from config) generates the application root.
+
+
+--------------------------------------------------------------------------------
+8. CACHING & INCREMENTAL COMPILATION
+--------------------------------------------------------------------------------
+
+Cache entries are stored in .engl-cache/ as JSON files, one per section:
+
+  .engl-cache/
+    UserProfile.FetchUser.json
+    UserProfile.UserCard.json
+    Dashboard.json
+    ...
+
+Each cache entry contains:
+  {
+    "hash": "<sha256 of section prose>",
+    "sectionType": "action",
+    "generatedCode": "...",
+    "interface": {
+      "exports": ["fetchUser"],
+      "signature": "fetchUser(id: string): Promise<User | null>"
+    },
+    "dependencies": ["models/User"],
+    "compiledAt": "<ISO timestamp>"
+  }
+
+On each compiler run:
+  1. Recompute hashes for all sections
+  2. For each section, check cache hit/miss
+  3. Build dirty set using propagation rules (Section 7, Stage 4)
+  4. Recompile only dirty sections
+  5. Update cache entries for recompiled sections
+  6. Emit all sections (clean from cache, dirty from new generation)
+
+The cache directory should be committed to version control so that teammates
+do not recompile clean sections. It should be invalidated when:
+  - The compiler version changes
+  - The LLM model in config changes
+  - The target framework or language changes
+
+
+--------------------------------------------------------------------------------
+9. FORMAL GRAMMAR (BNF)
+--------------------------------------------------------------------------------
+
+document      ::= section+
+
+section       ::= title-decl annotation* body
+
+title-decl    ::= "Title:" ws name (ws "as" ws section-type)? newline
+section-type  ::= "view" | "paragraph" | "model" | "action" | "route"
+               |  "style" | "config" | "test"
+name          ::= word (ws word)*
+
+annotation    ::= "@" annotation-name (ws annotation-arg)? newline
+annotation-name ::= "cache" | "pure" | "async" | "server" | "client"
+                 |  "deprecated" | "param" | "returns"
+annotation-arg  ::= word+
+
+body          ::= body-node+
+body-node     ::= prose-line
+               |  list-block
+               |  labeled-list-block
+               |  include-directive
+
+prose-line    ::= (not title-decl) text newline
+
+list-block    ::= (unordered-item | ordered-item)+
+unordered-item ::= ws "-" ws text newline
+ordered-item   ::= ws digit+ "." ws text newline
+
+labeled-list-block ::= labeled-item+
+labeled-item  ::= ws word ":" ws text newline
+
+include-directive ::= "include" ws ref newline
+
+ref           ::= "(" ref-path ("." name)? ")"
+ref-path      ::= ("@")? (path-segment "/")* path-segment
+path-segment  ::= word ("-" word)*
+
+type-hint     ::= "[" type-expr "]"
+type-expr     ::= type-name | "List of" ws type-expr
+               |  "Map of" ws type-expr ws "to" ws type-expr
+               |  "Optional" ws type-expr
+type-name     ::= word+
+
+text          ::= (any character except newline | ref | type-hint)+
+word          ::= [a-zA-Z0-9_-]+
+ws            ::= (" " | "\t")+
+newline       ::= "\n" | "\r\n"
+
+
+--------------------------------------------------------------------------------
+10. LAMBDA CALCULUS SEMANTICS
+--------------------------------------------------------------------------------
+
+This section defines the formal denotational semantics of .engl via a typed
+lambda calculus extended with LLM reduction (δ-reduction).
+
+10.1 BASE TYPES
+
+  T ::= String               -- UTF-8 text
+      | Prose                -- uninterpreted English text (subtype of String)
+      | Code(L)              -- generated code in target language L
+      | Interface            -- exported names + signatures of a compiled section
+      | Section(τ)           -- a section of type τ
+      | τ → τ                -- function type
+      | τ × τ                -- product type (pairs)
+      | [τ]                  -- list type
+      | τ?                   -- optional type
+      | Unit                 -- no meaningful value (side effects)
+
+Section types map to base types:
+  paragraph  ~  τ₁ → τ₂           (function from inputs to outputs)
+  view       ~  Props → Code(UI)   (props to UI component code)
+  model      ~  Unit → Interface   (defines a data shape)
+  action     ~  τ → Unit ∨ τ       (effectful computation)
+  route      ~  Request → Response
+  test       ~  Unit → Bool
+
+10.2 TERMS
+
+  e ::= x                        variable
+      | λx:τ. e                  abstraction (section definition)
+      | e e                      application (section call / reference)
+      | let x = e in e           local binding
+      | prose(s)                 a Prose literal with string content s
+      | ref(f, s)                reference to section s in file f
+      | list(e₁, ..., eₙ)       list literal
+      | record(l₁:e₁, ..., lₙ:eₙ)  labeled record (model fields)
+      | llm(e, ctx)              LLM generation term: generate Code from Prose e
+                                 given context ctx
+      | cache(h, e)              cached term: if hash h is fresh, skip eval of e
+      | dirty(x, e)              marks x as dirty; forces reeval of e
+
+10.3 TYPING RULES
+
+  ─────────────────────────────  (T-VAR)
+  Γ, x:τ ⊢ x : τ
+
+  Γ, x:τ₁ ⊢ e : τ₂
+  ──────────────────────────────  (T-ABS)
+  Γ ⊢ λx:τ₁. e : τ₁ → τ₂
+
+  Γ ⊢ e₁ : τ₁ → τ₂     Γ ⊢ e₂ : τ₁
+  ──────────────────────────────────  (T-APP)
+  Γ ⊢ e₁ e₂ : τ₂
+
+  Γ ⊢ s : String
+  ──────────────────────────────  (T-PROSE)
+  Γ ⊢ prose(s) : Prose
+
+  Γ ⊢ e : Prose     Γ ⊢ ctx : Context
+  ──────────────────────────────────────  (T-LLM)
+  Γ ⊢ llm(e, ctx) : Code(L)
+
+  Γ ⊢ e : τ     h = hash(e)
+  ──────────────────────────────  (T-CACHE)
+  Γ ⊢ cache(h, e) : τ
+
+  Γ ⊢ eᵢ : τ  for all i
+  ──────────────────────────────  (T-LIST)
+  Γ ⊢ list(e₁,...,eₙ) : [τ]
+
+  Γ ⊢ eᵢ : τᵢ  for all i
+  ────────────────────────────────────────────  (T-RECORD)
+  Γ ⊢ record(l₁:e₁,...,lₙ:eₙ) : {l₁:τ₁,...,lₙ:τₙ}
+
+10.4 REDUCTION RULES
+
+  β-REDUCTION (function application):
+    (λx:τ. e₁) e₂  →β  e₁[x := e₂]
+
+  δ-REDUCTION (LLM generation — the core evaluation step):
+    llm(prose(s), ctx)  →δ  Code(generate(s, ctx))
+
+    Where generate(s, ctx) calls the configured LLM with s as the intent
+    and ctx as the system/dependency context. This is the only non-deterministic
+    reduction rule. Temperature in config controls variance.
+
+  CACHE-HIT REDUCTION:
+    cache(h, e)  →γ  cached_val(h)      if cache[h] is valid (hash unchanged)
+    cache(h, e)  →γ  e                  if cache[h] is stale or missing
+
+  REF REDUCTION (file reference resolution):
+    ref(f, s)  →ρ  lookup(f, s)         resolves to the compiled section
+
+  DIRTY PROPAGATION:
+    dirty(x, e)  →Δ  e[x := recompile(x)]
+
+    If section x is dirty, all terms in e that depend on x are forced to
+    re-reduce. Concretely: the interface of x is compared before and after
+    recompilation; if it changes, all ref(_, x) terms are also marked dirty.
+
+10.5 EVALUATION ORDER
+
+  .engl uses a LAZY, CALL-BY-NEED evaluation strategy:
+  - Sections are not evaluated until referenced
+  - A section's value is memoized after first evaluation (cache-hit reduction)
+  - This naturally implements incremental compilation: only demanded sections
+    that are dirty undergo δ-reduction
+
+  The evaluation of a document D produces a Code(L) term for each section:
+
+    eval(D) = { sₙ ↦ eval_section(sₙ)  |  sₙ ∈ D.sections }
+
+    eval_section(s) =
+      let deps = map eval_section (s.dependencies)
+      let ctx  = build_context(s.type, deps, config)
+      let body = prose(s.raw_text)
+      in  cache(hash(body), llm(body, ctx))
+
+10.6 WELL-FORMEDNESS CONDITIONS
+
+  A .engl document D is well-formed if:
+    1. Every ref(f, s) in D resolves to an existing section (no broken refs)
+    2. The dependency graph of D is acyclic (no circular references)
+    3. Every section name within a file is unique
+    4. Annotations are compatible with section types
+       (e.g., @server is only valid on action and route sections)
+    5. Every include directive resolves to an existing file
+
+  A well-formed document is guaranteed to have a finite, terminating evaluation
+  under call-by-need (assuming δ-reduction terminates, i.e., LLM always returns).
+
+
+--------------------------------------------------------------------------------
+11. EXAMPLE .engl PROGRAM
+--------------------------------------------------------------------------------
+
+=== file: models/User.engl ===
+
+Title: User as model
+
+A user has the following fields:
+  id: a unique identifier [String]
+  name: the user's full name [String]
+  email: the user's email address [String]
+  role: either "admin" or "member" [String]
+  createdAt: the date the account was created [String]
+
+
+=== file: actions/fetchUser.engl ===
+
+Title: Fetch User as action
+@async
+@server
+
+This action takes a user ID [String] and retrieves the corresponding user from
+the database. It uses the (models/User) model as its return type.
+
+If the user is not found, it returns null. If a database error occurs, it logs
+the error to the server console and throws an appropriate HTTP error.
+
+
+=== file: components/UserCard.engl ===
+
+Title: User Card as view
+
+This card displays a single user's information. It receives a (models/User)
+as a prop. It shows the user's name prominently at the top, their email in
+smaller text below, and a badge showing their role. Admin users get a gold
+badge; members get a grey badge.
+
+The card has a white background, rounded corners, and a subtle drop shadow.
+On hover, the shadow deepens slightly.
+
+
+=== file: app/page.engl ===
+
+Title: Users Page as route
+
+This is the main users listing page at the path "/users". It is a server
+component. On load, it fetches all users using (actions/fetchUser). It renders
+a responsive grid of (components/UserCard) components, one per user.
+
+If there are no users, it shows a centered message reading "No users yet."
+
+
+=== file: english.config.json ===
+
+{
+  "project": { "name": "UserDirectory", "entrypoint": "app/page.engl" },
+  "target": { "platform": "web", "framework": "nextjs", "language": "typescript" },
+  "compiler": { "model": "claude-opus-4-6", "temperature": 0.2 },
+  "cache": { "enabled": true },
+  "context": {
+    "globalRules": ["Use Tailwind CSS.", "Use TypeScript strict mode."]
+  }
+}
+
+
+--------------------------------------------------------------------------------
+12. COMPILER CLI
+--------------------------------------------------------------------------------
+
+  engl build              — compile the full project (incremental)
+  engl build --clean      — clear cache and recompile everything
+  engl build --verbose    — show per-section LLM reasoning
+  engl check              — validate all .engl files without generating code
+  engl init               — scaffold a new project with english.config.json
+  engl watch              — watch for changes and recompile incrementally
+  engl diff <file>        — show what sections would be recompiled if file changed
+  engl explain <section>  — show the compiler's interpretation of a section
+
+
+--------------------------------------------------------------------------------
+13. FUTURE DIRECTIONS
+--------------------------------------------------------------------------------
+
+MULTI-LANGUAGE OUTPUT
+  A single .engl project could target multiple platforms simultaneously,
+  generating a Next.js web app and a React Native mobile app from the same
+  source, sharing model and action sections.
+
+ENGL STANDARD LIBRARY
+  A set of pre-written .engl files for common patterns:
+  authentication, payments, notifications, file uploads, etc.
+  Imported via (@engl/auth), (@engl/stripe), etc.
+
+EDITOR TOOLING
+  - LSP server for .engl files: hover to preview generated code, go-to-definition
+    on (references), inline error highlighting for broken refs or type mismatches.
+  - VS Code extension with a split-pane view: English on the left, generated
+    code on the right, live-updated on save.
+
+BIDIRECTIONAL COMPILATION
+  Allow editing the generated code and syncing changes back to intent descriptions
+  in the .engl source — a "decompilation" step. Useful when the LLM's output
+  needs fine-tuning.
+
+DETERMINISTIC MODE
+  An optional compilation mode that locks generated code to a specific hash and
+  refuses to re-generate until the English source changes. Ensures reproducible
+  builds in CI environments.
+
+ENGL TYPES (GRADUAL TYPING)
+  An opt-in type system that allows programmers to annotate sections with
+  explicit input/output types. The compiler validates that the LLM's generated
+  code matches the declared types, providing a correctness guarantee.
+
+COLLABORATIVE COMPILATION
+  Multiple authors can work on .engl files simultaneously. Since sections are
+  independently compiled, merge conflicts are isolated to prose changes, not
+  generated code conflicts.
+
+================================================================================
+  END OF SPECIFICATION v2
+================================================================================

@@ -1,0 +1,726 @@
+================================================================================
+  ENGLISH LANGUAGE (.engl) — SPECIFICATION v2.2
+================================================================================
+
+Changes from v2.1:
+  - Core philosophy reframed: write an essay, get an app. Syntax is a hint,
+    not a contract.
+  - Types are fully optional. The LLM infers them from prose.
+  - All structural syntax (annotations, type hints, list markers, etc.) is
+    optional and best-effort. Writing naturally is always valid.
+  - The parser is now a "generous reader" — it extracts what signal it can
+    and passes everything else as raw prose to the LLM.
+  - Parser errors are gone. There are no syntax errors in .engl. The compiler
+    always tries to produce output.
+  - Formal BNF grammar replaced with a loose recognition model.
+  - Simplified the lambda calculus to match the loose evaluation philosophy.
+  - Annotations can be written as natural phrases instead of @ syntax.
+
+--------------------------------------------------------------------------------
+1. OVERVIEW & PHILOSOPHY
+--------------------------------------------------------------------------------
+
+English (.engl) is a programming language where the source code is an essay.
+You write sections and paragraphs describing what you want your app to do, and
+the compiler turns that into working code.
+
+The central design principle of .engl is:
+
+  The programmer should never be thinking about syntax while writing.
+  They should be thinking about their app.
+
+This means .engl has no required syntax beyond section headings. Everything
+else — types, annotations, parameter names, return values, data shapes — is
+inferred by the LLM from the prose you write. The more clearly you write, the
+better the output. But even vague writing will produce a reasonable attempt.
+
+A well-written .engl file reads like a product spec or a technical essay.
+Someone with no programming background can read it and understand what the
+app does. A programmer can write it without ever thinking about types,
+semicolons, or import statements.
+
+Two-phase execution model:
+  Phase 1 — TRANSPILATION: .engl source → target language source (TypeScript, etc.)
+             Output lives in the hidden .engl-out/ directory.
+             Driven by the engl compiler + LLM.
+
+  Phase 2 — COMPILATION: target language source → runnable app
+             Driven by the normal toolchain for the target platform
+             (next build, expo build, tsc, etc.).
+             The programmer runs this as they normally would.
+
+
+--------------------------------------------------------------------------------
+2. FILE FORMAT
+--------------------------------------------------------------------------------
+
+Source files use the .engl extension. Plain .txt files are also accepted.
+
+Files are UTF-8 text. That's the only hard requirement.
+
+A file is a sequence of sections. Each section starts with a heading and is
+followed by the body of that section written in plain English. The heading
+is the only structural element the compiler looks for. Everything else in
+the body is prose that gets passed to the LLM.
+
+Every .engl project has a config file at the project root:
+  english.config.json  (see Section 5)
+
+Project directory layout:
+
+  my-app/
+  ├── english.config.json     <- project config
+  ├── main.engl               <- entrypoint (or any name you set in config)
+  ├── models/
+  │    └── User.engl
+  ├── actions/
+  │    └── fetchUser.engl
+  ├── components/
+  │    └── UserCard.engl
+  ├── .engl-cache/            <- compiler cache (commit to VCS)
+  └── .engl-out/              <- transpiled target-language source (gitignore this)
+
+The programmer never edits .engl-out/. It is owned entirely by the compiler.
+Add it to .gitignore. Commit .engl-cache/ so teammates share incremental state.
+
+
+--------------------------------------------------------------------------------
+3. SECTIONS & HEADINGS
+--------------------------------------------------------------------------------
+
+The only structural element in .engl is a section heading. Everything else
+is free-form prose.
+
+A heading is a line that names the section. The compiler recognizes these
+heading styles — use whichever feels natural:
+
+  Title: User Profile Card
+  Title: User Profile Card as view
+  # User Profile Card
+  ## User Profile Card
+  Section: User Profile Card
+  User Profile Card:
+
+All of the above are equivalent. The compiler extracts the section name and
+optionally a type hint if you include "as <type>".
+
+SECTION TYPES
+
+If you include a type hint in the heading, the compiler uses it to guide
+code generation. If you don't, the compiler infers the type from the prose.
+
+  as view        — a UI component
+  as model       — a data shape
+  as action      — something that does work (API call, DB write, etc.)
+  as route       — a page or URL endpoint
+  as test        — expected behavior / test cases
+  as paragraph   — general logic (default if nothing else fits)
+
+You don't need to use these. If you write a section that clearly describes
+a UI component, the compiler will figure that out on its own. The type hint
+just makes it explicit and skips a step of inference.
+
+SECTION SEPARATORS
+
+Sections are separated by blank lines or by the start of the next heading.
+You can also use a horizontal rule (--- or ===) to visually separate sections
+if that makes the document more readable.
+
+EXAMPLE — all valid heading styles in one file:
+
+  Title: User as model
+
+  A user has an id, a name, an email address, and a role (either admin or member).
+
+  ---
+
+  # Fetch User
+
+  Given a user's id, look them up in the database and return their data.
+  If they don't exist, return nothing.
+
+  ---
+
+  User Profile Card as view
+
+  Shows the user's name and email. Has a button to follow them.
+
+
+--------------------------------------------------------------------------------
+4. WRITING THE BODY
+--------------------------------------------------------------------------------
+
+The body of a section is just writing. There are no required constructs.
+Write however feels natural. The LLM reads all of it.
+
+That said, the compiler does recognize some common writing patterns and uses
+them as additional signal when building the AST. These are hints, not rules.
+Writing in a way that doesn't match any of them is perfectly fine.
+
+4.1 REFERENCES TO OTHER FILES
+
+  To reference another section or file, put its name in parentheses:
+    (UserCard)            references UserCard.engl
+    (components/Nav)      references components/Nav.engl
+    (UserProfile.Fetch)   references the Fetch section inside UserProfile.engl
+    (@stripe/stripe-js)   references an external package
+
+  References tell the compiler about dependencies so it knows what to transpile
+  first and what imports to include in the generated code. That's all they do.
+
+  Example:
+    The dashboard shows the (Nav) at the top and a grid of (SummaryCard)
+    components below it.
+
+  You can also just name things without parentheses and the compiler will try
+  to resolve them by name against known sections in the project. Parentheses
+  just make the reference unambiguous.
+
+4.2 LISTS
+
+  If you write a list, the compiler recognizes it. No special syntax required
+  beyond what you'd naturally write:
+
+    - item one
+    - item two
+
+    1. first step
+    2. second step
+
+    name: the user's full name
+    email: their email address
+
+  If you write "it has the following fields:" and then prose describing fields,
+  the compiler will also pick that up. You don't need to format it as a list.
+
+4.3 TYPES
+
+  Types are optional. Always. The LLM infers types from context.
+
+  If you want to be explicit, you can drop a type hint in square brackets
+  anywhere in the prose and the compiler will pick it up:
+    [String], [Number], [Boolean], [List of Users], [Optional String]
+
+  But writing "accepts a user id which is a string" works just as well.
+  Writing "accepts a user id" also works — the LLM will infer string.
+
+4.4 CONDITIONAL & SEQUENTIAL LOGIC
+
+  Just write it in plain English. The compiler passes it to the LLM as-is.
+
+    If the user is not logged in, send them to the login page.
+    Otherwise show the dashboard.
+
+    First fetch the user's data, then render the profile card.
+
+  No special syntax. Write how you'd explain it to a person.
+
+4.5 STATE
+
+  For views, describe state in plain language:
+
+    This component keeps track of whether the menu is open.
+    It also remembers which tab the user selected.
+
+  The compiler recognizes phrases like "keeps track of", "remembers",
+  "stores", and "has a" as state declarations and passes them as structured
+  hints to the LLM. But any description of state will work.
+
+4.6 ANNOTATIONS (OPTIONAL)
+
+  Annotations are optional modifiers that influence code generation. They can
+  be written either formally (@ syntax) or as plain English phrases. Both work.
+
+  Formal style:
+    @async, @server, @client, @pure, @deprecated
+
+  Natural style (the compiler recognizes these phrases in the body):
+    "this runs on the server"
+    "this is asynchronous"
+    "this has no side effects"
+    "this only runs in the browser"
+
+  Use whichever fits how you're writing. Or don't use them at all — the LLM
+  will infer most of this from the section type and the prose.
+
+
+--------------------------------------------------------------------------------
+5. CONFIG FILE — english.config.json
+--------------------------------------------------------------------------------
+
+The config file sets up the project. Most fields have sensible defaults so
+you only need to specify what differs from the defaults.
+
+Minimal config (just tell it what kind of project):
+
+  {
+    "project": {
+      "name": "MyApp"
+    },
+    "target": {
+      "platform": "web"
+    }
+  }
+
+Full config with all options:
+
+  {
+    "project": {
+      "name": "MyApp",
+      "description": "What this app does.",
+      "version": "0.1.0",
+      "entrypoint": "main.engl"        // default: "main.engl"
+    },
+
+    "target": {
+      "platform": "web",               // "web" | "mobile" | "api" | "cli" | "desktop"
+      "framework": "nextjs",           // inferred from platform if omitted
+      "language": "typescript",        // inferred from platform if omitted
+      "transpileDir": ".engl-out"      // where generated code goes; default ".engl-out"
+    },
+
+    "mobile": {
+      "framework": "expo",             // "expo" | "react-native" | "ios" | "android"
+      "platforms": ["ios", "android"]
+    },
+
+    "compiler": {
+      "model": "claude-opus-4-6",      // which LLM to use
+      "temperature": 0.2,              // lower = more consistent output
+      "verboseOutput": false,          // print LLM reasoning per section
+      "maxRetries": 2                  // retries on validation failure
+    },
+
+    "cache": {
+      "enabled": true,                 // default true
+      "dir": ".engl-cache"
+    },
+
+    "context": {
+      // Extra instructions injected into every LLM prompt for this project.
+      // Use this to enforce conventions, style, or libraries across all sections.
+      "globalRules": [
+        "Use Tailwind CSS for all styling.",
+        "Use TypeScript strict mode.",
+        "Prefer server components unless the section needs interactivity."
+      ]
+    }
+  }
+
+Platform defaults (used when framework/language are omitted):
+  web     → Next.js, TypeScript
+  mobile  → Expo, TypeScript
+  api     → Node.js + Express, TypeScript
+  cli     → Node.js + Commander, TypeScript
+  desktop → Tauri, TypeScript
+
+
+--------------------------------------------------------------------------------
+6. TRANSPILATION PIPELINE
+--------------------------------------------------------------------------------
+
+The compiler runs in two phases.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHASE 1 — TRANSPILATION  (.engl files → target-language source in .engl-out/)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+STAGE 1 — PARSING (GENEROUS READING)
+
+  The parser reads each .engl file and splits it into sections. Its only job
+  is to find headings and group the text below them. It does not validate
+  anything. It does not fail.
+
+  For each section it collects:
+    - The section name (extracted from the heading)
+    - The section type hint, if one was given (e.g. "as view")
+    - The raw prose body, exactly as written
+    - Any (references) it finds in the body
+    - Any @annotations or recognized natural-language annotation phrases
+    - Any [type hints] found inline
+    - Any lists or labeled pairs, extracted as structured hints
+
+  Anything the parser doesn't recognize becomes part of the raw prose. It is
+  passed to the LLM as-is. The parser never discards text.
+
+STAGE 2 — DEPENDENCY RESOLUTION
+
+  The compiler builds a dependency graph from the (references) found in each
+  section's body. It topologically sorts all sections to determine transpilation
+  order (dependencies before dependents). Circular references are reported as
+  warnings, not errors — the compiler picks a resolution order and continues.
+
+STAGE 3 — CACHE CHECK
+
+  FIRST COMPILE (no cache):
+    Every section is fresh. All sections are sent to the LLM. The compiler
+    processes them in dependency order, building up a picture of each section's
+    exported interface so downstream sections can reference it.
+
+  SUBSEQUENT COMPILES (cache exists):
+    Each section's body is hashed. If the hash matches the cache, the section
+    is clean and its previously transpiled code is reused from .engl-out/.
+    A section is re-sent to the LLM if:
+      - Its prose changed (hash mismatch), OR
+      - A section it references was re-transpiled AND its interface changed.
+
+    Interface change propagation: after re-transpiling a dirty section, the
+    compiler compares its exported interface (function signatures, prop types,
+    exported names) to the cached version. If the interface changed, dependent
+    sections are also re-transpiled so they stay in sync.
+
+    The cache is fully reset when:
+      - The LLM model changes in config
+      - The target platform or framework changes
+      - The compiler version changes
+
+STAGE 4 — LLM TRANSPILATION
+
+  For each dirty section, the compiler sends a prompt to the LLM containing:
+
+    1. Platform context: what kind of project this is, the target language,
+       the framework, and any globalRules from the config.
+    2. Dependency context: the transpiled interfaces of any sections this one
+       references, so the LLM knows what types and functions are available.
+    3. The section: its name, type hint (if any), all structured hints extracted
+       by the parser (lists, annotations, type hints, state declarations), and
+       the full raw prose body.
+
+  The LLM returns:
+    - The transpiled code for this section
+    - A brief interface summary (what this section exports) stored to cache
+
+  The compiler does a lightweight validation pass on the output:
+    - Basic syntax check (does it parse as valid target-language code?)
+    - Are the imports consistent with the references in the prose?
+    If validation fails, the compiler retries up to config.compiler.maxRetries
+    with the error appended to the prompt. After max retries, the output is
+    written as-is with a warning comment at the top of the file.
+
+  The compiler never blocks the build due to a validation failure. It always
+  produces output.
+
+STAGE 5 — EMIT TO .engl-out/
+
+  Transpiled files are written to .engl-out/, mirroring the source structure:
+    models/User.engl          → .engl-out/models/User.ts
+    actions/fetchUser.engl    → .engl-out/actions/fetchUser.ts
+    components/UserCard.engl  → .engl-out/components/UserCard.tsx
+
+  For clean sections: the existing file in .engl-out/ is left untouched.
+  For dirty sections: the file is overwritten with the new transpilation.
+
+  A barrel index file is generated for each directory. The entrypoint file
+  generates the application root (e.g. app/page.tsx for Next.js).
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+PHASE 2 — TARGET COMPILATION  (.engl-out/ → runnable app)
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+After Phase 1, .engl-out/ contains target-language source files. The programmer
+runs the normal build tool for their platform:
+
+  next dev / next build     (web, Next.js)
+  expo start / expo build   (mobile, Expo)
+  tsc && node dist/         (api/cli)
+  xcodebuild                (iOS native)
+
+The engl compiler does not run Phase 2. It only produces .engl-out/.
+
+For Next.js projects, engl init scaffolds the tsconfig.json and next.config.js
+to point at .engl-out/ as the source root automatically.
+
+
+--------------------------------------------------------------------------------
+7. CACHE
+--------------------------------------------------------------------------------
+
+  .engl-cache/
+  ├── manifest.json            <- compiler version + config fingerprint
+  └── sections/
+       └── <file>__<section>.json
+
+Per-section cache entry:
+  {
+    "hash": "<sha256 of raw prose body>",
+    "sectionType": "view",
+    "transpiledCode": "...",
+    "interface": {
+      "exports": ["UserCard"],
+      "signatures": ["UserCard(props: { user: User }): JSX.Element"]
+    },
+    "dependencies": ["models/User"],
+    "transpiledAt": "<ISO timestamp>"
+  }
+
+Commit .engl-cache/ to version control. Gitignore .engl-out/.
+
+
+--------------------------------------------------------------------------------
+8. HOW THE PARSER READS YOUR PROSE
+--------------------------------------------------------------------------------
+
+This section describes what signal the parser extracts from free-form writing.
+All of this is optional — the parser never rejects text for not matching a
+pattern. It just passes unrecognized text through as raw prose.
+
+HEADINGS RECOGNIZED:
+  Title: <name> [as <type>]
+  # <name> [as <type>]
+  ## <name>
+  Section: <name>
+  <name>:                        (a line ending in colon, capitalized)
+
+TYPE HINTS RECOGNIZED (inline, optional):
+  [String], [Number], [Boolean], [List of X], [Optional X], [Map of X to Y]
+  Skipped entirely if absent — LLM infers types from prose.
+
+ANNOTATIONS RECOGNIZED (either style works):
+  @async          or  "this is asynchronous" / "runs asynchronously"
+  @server         or  "this runs on the server" / "server-side only"
+  @client         or  "this runs in the browser" / "client-side"
+  @pure           or  "this has no side effects" / "pure function"
+  @deprecated     or  "this is deprecated" / "do not use"
+
+REFERENCES RECOGNIZED:
+  (FileName)               — file reference
+  (path/to/File)           — path reference
+  (File.Section)           — section reference
+  (@package-name)          — external package
+
+  Unparenthesized names that match known section names in the project are
+  also resolved as soft references (used for context, not hard imports).
+
+LIST PATTERNS RECOGNIZED:
+  - dash items
+  1. numbered items
+  key: value pairs on their own line
+  "it has the following: ..." followed by dash or numbered items
+
+STATE PATTERNS RECOGNIZED (inside view sections):
+  "keeps track of", "remembers", "stores", "has a [state variable]",
+  "the component holds", "tracks whether"
+
+CONDITION PATTERNS RECOGNIZED:
+  "if X, [then] Y"   "when X, Y"   "unless X, Y"   "otherwise, Y"
+
+SEQUENCE PATTERNS RECOGNIZED:
+  "first", "then", "next", "after that", "finally", "once X is done"
+
+None of these patterns are required. They are recognized when present and
+passed as structured context to the LLM alongside the raw prose. If the
+LLM receives only raw prose with no structured hints, it will infer
+everything from the writing. This always produces a reasonable result.
+
+
+--------------------------------------------------------------------------------
+9. EXAMPLE .engl PROGRAM
+--------------------------------------------------------------------------------
+
+The following is a complete, valid .engl project. Notice that no types are
+declared anywhere, references are mostly parenthetical, and the writing reads
+like a product description rather than source code.
+
+=== file: models/User.engl ===
+
+# User
+
+A user has an id, a name, an email address, and a role. The role can be either
+"admin" or "member". Users also have a creation date.
+
+
+=== file: actions/fetchUser.engl ===
+
+# Fetch User
+
+Given a user's id, look them up in the database and return their full (User)
+record. If no user exists with that id, return null. If something goes wrong
+with the database, log the error and return null rather than crashing.
+
+This runs on the server.
+
+
+=== file: components/UserCard.engl ===
+
+# User Card as view
+
+Shows a single (User)'s information in a card. Displays their name at the
+top in large text, their email below it, and a small badge showing their role.
+Admin users get a gold badge, regular members get a grey one.
+
+The card has a white background, rounded corners, and a soft shadow. Hovering
+over it deepens the shadow slightly.
+
+
+=== file: app/page.engl ===
+
+# Users Page as route
+
+The main page of the app, at the path "/users". When it loads, fetch all
+users from the database using (fetchUser). Show them in a responsive grid,
+one (UserCard) per user.
+
+If there are no users yet, show a friendly message in the center of the page
+saying "No users yet."
+
+
+=== file: english.config.json ===
+
+{
+  "project": { "name": "UserDirectory", "entrypoint": "app/page.engl" },
+  "target": { "platform": "web" },
+  "compiler": { "model": "claude-opus-4-6" },
+  "context": {
+    "globalRules": ["Use Tailwind CSS.", "Use TypeScript."]
+  }
+}
+
+
+After running `engl build` and `next dev`, the app is running. The programmer
+never wrote a type, an import statement, or a function signature.
+
+
+--------------------------------------------------------------------------------
+10. FORMAL SEMANTICS (LOOSE LAMBDA CALCULUS)
+--------------------------------------------------------------------------------
+
+This section gives a formal account of .engl's evaluation model. The calculus
+reflects the language's loose philosophy: the main evaluation step (δ) is an
+appeal to the LLM, which handles all ambiguity. The rest of the rules are
+mostly plumbing.
+
+10.1 TYPES
+
+  T ::= Prose                  -- raw English text
+      | Code(L)                -- transpiled code in target language L
+      | Interface              -- exported names/signatures of a section
+      | τ → τ                  -- function (for section-to-section dependencies)
+      | [τ]                    -- list
+      | τ?                     -- optional
+      | Unit                   -- side-effectful, no return value
+
+  All type annotations in .engl source are optional surface hints.
+  They do not participate in any compile-time type checking.
+  Their sole role is to be passed as context in the LLM prompt.
+
+10.2 TERMS
+
+  e ::= x                       variable (a named section)
+      | prose(s)                 raw English text with content s
+      | ref(f, s)                reference to section s in file f
+      | hint(τ, e)               optional type hint wrapping a term
+      | llm(e, ctx)              transpile prose e given context ctx → Code(L)
+      | cache(h, e)              use cached value if hash h is fresh, else eval e
+      | dirty(x)                 mark section x for re-transpilation
+      | emit(e, path)            write Code(L) to .engl-out/path
+
+10.3 REDUCTION RULES
+
+  δ-REDUCTION (LLM transpilation — the core step, handles all ambiguity):
+    llm(prose(s), ctx)  →δ  Code(generate(s, ctx))
+
+    generate(s, ctx) calls the LLM. ctx includes: platform, framework,
+    dependency interfaces, parsed hints (types, annotations, lists, state),
+    and globalRules from config. s is the full raw prose of the section.
+    All interpretation happens here.
+
+  HINT ERASURE (type hints are surface annotations, not runtime terms):
+    hint(τ, e)  →η  e    with τ forwarded into the ctx of any enclosing llm()
+
+    Type hints never affect reduction directly. They enrich the LLM context.
+
+  CACHE REDUCTION:
+    cache(h, e)  →γ  cached_val(h)   if cache[h] exists and hash is unchanged
+    cache(h, e)  →γ  e               otherwise (including first compile)
+
+  REF REDUCTION:
+    ref(f, s)  →ρ  interface_of(f, s)   resolved from cache after transpilation
+
+  EMIT:
+    emit(Code(c), path)  →ε  write(c, ".engl-out/" ++ path);  Unit
+
+10.4 EVALUATION
+
+  eval(section s) =
+    let deps    = { eval(d) | d ∈ s.references }
+    let hints   = extract_hints(s.body)           -- types, annotations, lists, etc.
+    let ctx     = build_context(platform, deps, hints, globalRules)
+    let prose   = prose(s.raw_text)
+    let code    = cache(hash(prose), llm(prose, ctx))
+    emit(code, output_path(s))
+
+  Documents evaluate sections in topological dependency order.
+  On first compile, all cache() terms reduce to their inner llm() term.
+  On subsequent compiles, only dirty sections reach llm().
+
+10.5 THERE ARE NO TYPE ERRORS
+
+  .engl has no type checker. Type hints are string annotations forwarded to
+  the LLM. The only "errors" the compiler emits are:
+    - A reference to a file or section that does not exist (warning, not fatal)
+    - A circular dependency (warning; compiler picks an order and continues)
+    - An LLM output that fails syntax checking after max retries (warning comment
+      written into the output file; build continues)
+
+  The philosophy: the programmer is writing an essay. Essays do not have
+  type errors. The LLM resolves ambiguity. The target language's type checker
+  (tsc, etc.) runs in Phase 2 and is the final correctness gate.
+
+
+--------------------------------------------------------------------------------
+11. COMPILER CLI
+--------------------------------------------------------------------------------
+
+  engl build              — transpile all dirty sections (incremental)
+  engl build --clean      — clear cache, retranspile everything from scratch
+  engl build --verbose    — show LLM reasoning and token usage per section
+  engl check              — check for broken references and circular deps (no codegen)
+  engl init               — scaffold a new project
+  engl watch              — watch .engl files and retranspile on save
+  engl status             — show which sections are clean, dirty, or missing
+  engl explain <section>  — show how the compiler interpreted a section
+
+  After engl build, run your normal platform toolchain:
+    next dev        (web development)
+    next build      (web production)
+    expo start      (mobile)
+    tsc             (api / cli)
+
+
+--------------------------------------------------------------------------------
+12. FUTURE DIRECTIONS
+--------------------------------------------------------------------------------
+
+NATURAL LANGUAGE REFERENCES
+  Allow referencing other sections with no special syntax at all. If you write
+  "the user card" and there is a section called "User Card", the compiler
+  resolves it automatically based on name similarity.
+
+MULTI-TARGET OUTPUT
+  One .engl source tree generates both a web app and a mobile app. Model and
+  action sections are shared; view and route sections are compiled twice with
+  platform-appropriate context.
+
+ENGL STANDARD LIBRARY
+  Pre-written .engl files for common patterns (auth, payments, file uploads).
+  Referenced as (@engl/auth), (@engl/stripe), etc.
+
+EDITOR TOOLING
+  - VSCode extension: split pane showing .engl prose on the left and transpiled
+    code on the right, updated on save.
+  - "Go to transpiled code" from any section heading.
+  - Reference completion: typing ( shows a list of sections in the project.
+
+BIDIRECTIONAL FLOW
+  Edit the transpiled code in .engl-out/ and sync the change back to the .engl
+  prose as a natural-language description of what changed. Useful when the
+  LLM output needs manual adjustment.
+
+PLAIN ENGLISH DIFFS
+  `engl diff` shows changes between two versions of a section as English prose
+  summaries ("The User Card now also shows the user's location") rather than
+  code diffs.
+
+================================================================================
+  END OF SPECIFICATION v2.2
+================================================================================

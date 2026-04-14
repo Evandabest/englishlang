@@ -1,0 +1,839 @@
+================================================================================
+  ENGLISH LANGUAGE (.engl) — SPECIFICATION v2.3
+================================================================================
+
+Changes from v2.2:
+  - Added keyword syntax highlighting specification (Section 9)
+  - Added the engl REPL (Section 10)
+  - REPL commands: submit <file>, grade paper, and others
+  - "No paper to grade" state when nothing has been compiled
+  - "See paper at ____" output after a successful grade paper
+
+--------------------------------------------------------------------------------
+1. OVERVIEW & PHILOSOPHY
+--------------------------------------------------------------------------------
+
+English (.engl) is a programming language where the source code is an essay.
+You write sections and paragraphs describing what you want your app to do, and
+the compiler turns that into working code.
+
+The central design principle of .engl is:
+
+  The programmer should never be thinking about syntax while writing.
+  They should be thinking about their app.
+
+This means .engl has no required syntax beyond section headings. Everything
+else — types, annotations, parameter names, return values, data shapes — is
+inferred by the LLM from the prose you write. The more clearly you write, the
+better the output. But even vague writing will produce a reasonable attempt.
+
+A well-written .engl file reads like a product spec or a technical essay.
+Someone with no programming background can read it and understand what the
+app does. A programmer can write it without ever thinking about types,
+semicolons, or import statements.
+
+Two-phase execution model:
+  Phase 1 — TRANSPILATION: .engl source → target language source (TypeScript, etc.)
+             Output lives in the hidden .engl-out/ directory.
+             Driven by the engl compiler + LLM.
+
+  Phase 2 — COMPILATION: target language source → runnable app
+             Driven by the normal toolchain for the target platform
+             (next build, expo build, tsc, etc.).
+
+
+--------------------------------------------------------------------------------
+2. FILE FORMAT
+--------------------------------------------------------------------------------
+
+Source files use the .engl extension. Plain .txt files are also accepted.
+
+Files are UTF-8 text. That's the only hard requirement.
+
+A file is a sequence of sections. Each section starts with a heading and is
+followed by the body of that section written in plain English.
+
+Every .engl project has a config file at the project root:
+  english.config.json  (see Section 5)
+
+Project directory layout:
+
+  my-app/
+  ├── english.config.json
+  ├── main.engl
+  ├── models/
+  │    └── User.engl
+  ├── actions/
+  │    └── fetchUser.engl
+  ├── components/
+  │    └── UserCard.engl
+  ├── .engl-cache/            <- compiler cache (commit to VCS)
+  └── .engl-out/              <- transpiled source (gitignore)
+
+The programmer never edits .engl-out/. Commit .engl-cache/. Gitignore .engl-out/.
+
+
+--------------------------------------------------------------------------------
+3. SECTIONS & HEADINGS
+--------------------------------------------------------------------------------
+
+A heading is a line that names the section. These heading styles are all valid:
+
+  Title: User Profile Card
+  Title: User Profile Card as view
+  # User Profile Card
+  ## User Profile Card
+  Section: User Profile Card
+  User Profile Card:
+
+SECTION TYPES (optional):
+
+  as view        — a UI component
+  as model       — a data shape
+  as action      — something that does work (API call, DB write, etc.)
+  as route       — a page or URL endpoint
+  as test        — expected behavior / test cases
+  as paragraph   — general logic (default if nothing else fits)
+
+You don't have to specify a type. The LLM infers it from the prose.
+
+Sections are separated by blank lines or the start of the next heading.
+Horizontal rules (--- or ===) can also be used as visual separators.
+
+
+--------------------------------------------------------------------------------
+4. WRITING THE BODY
+--------------------------------------------------------------------------------
+
+The body of a section is just writing. No required constructs.
+
+4.1 REFERENCES
+
+  Put a filename or section name in parentheses to declare a dependency:
+    (UserCard)            references UserCard.engl
+    (components/Nav)      references components/Nav.engl
+    (UserProfile.Fetch)   references the Fetch section of UserProfile.engl
+    (@stripe/stripe-js)   external package
+
+4.2 LISTS
+
+  Write lists naturally. The parser recognizes dash lists, numbered lists,
+  and key: value pairs. Or just describe the list in prose — both work.
+
+4.3 TYPES
+
+  Always optional. Drop a [Type] hint anywhere if you want to be explicit.
+  The LLM infers types from context if you don't.
+
+4.4 LOGIC & STATE
+
+  Write conditions, sequences, and state in plain English. No special syntax.
+
+    If the user is not logged in, send them to the login page.
+    This component keeps track of whether the menu is open.
+    First fetch the data, then render the list.
+
+4.5 ANNOTATIONS
+
+  Optional. Either style works:
+
+  Formal:   @async  @server  @client  @pure  @deprecated
+  Natural:  "this runs on the server"  "this is asynchronous"
+
+
+--------------------------------------------------------------------------------
+5. CONFIG FILE — english.config.json
+--------------------------------------------------------------------------------
+
+Minimal config:
+
+  {
+    "project": { "name": "MyApp" },
+    "target": { "platform": "web" }
+  }
+
+Full config:
+
+  {
+    "project": {
+      "name": "MyApp",
+      "description": "What this app does.",
+      "version": "0.1.0",
+      "entrypoint": "main.engl"
+    },
+    "target": {
+      "platform": "web",               // "web" | "mobile" | "api" | "cli" | "desktop"
+      "framework": "nextjs",           // inferred from platform if omitted
+      "language": "typescript",        // inferred from platform if omitted
+      "transpileDir": ".engl-out"
+    },
+    "mobile": {
+      "framework": "expo",             // "expo" | "react-native" | "ios" | "android"
+      "platforms": ["ios", "android"]
+    },
+    "compiler": {
+      "model": "claude-opus-4-6",
+      "temperature": 0.2,
+      "verboseOutput": false,
+      "maxRetries": 2
+    },
+    "cache": {
+      "enabled": true,
+      "dir": ".engl-cache"
+    },
+    "context": {
+      "globalRules": [
+        "Use Tailwind CSS for all styling.",
+        "Use TypeScript strict mode."
+      ]
+    }
+  }
+
+Platform defaults:
+  web     → Next.js, TypeScript
+  mobile  → Expo, TypeScript
+  api     → Node.js + Express, TypeScript
+  cli     → Node.js + Commander, TypeScript
+  desktop → Tauri, TypeScript
+
+
+--------------------------------------------------------------------------------
+6. TRANSPILATION PIPELINE
+--------------------------------------------------------------------------------
+
+PHASE 1 — TRANSPILATION  (.engl → target-language source in .engl-out/)
+
+  STAGE 1 — PARSING (GENEROUS READING)
+    The parser finds headings, groups body text under them, and extracts any
+    signal it can: references, annotations, type hints, lists, state patterns.
+    Anything it doesn't recognize becomes raw prose. The parser never fails.
+
+  STAGE 2 — DEPENDENCY RESOLUTION
+    Build a dependency graph from (references). Topological sort determines
+    transpilation order. Circular references are warnings, not errors.
+
+  STAGE 3 — CACHE CHECK
+    First compile: all sections are dirty, all go to the LLM.
+    Subsequent compiles: only sections whose prose changed, or whose
+    dependencies changed interface, are re-sent to the LLM.
+    Cache is fully reset when the LLM model, platform, or framework changes.
+
+  STAGE 4 — LLM TRANSPILATION
+    For each dirty section, send a prompt containing: platform context,
+    dependency interfaces, parsed hints, and the full raw prose body.
+    The LLM returns transpiled code + an interface summary stored to cache.
+    On validation failure: retry up to maxRetries, then write output with
+    a warning comment. The build always continues.
+
+  STAGE 5 — EMIT TO .engl-out/
+    Write transpiled files mirroring the source structure.
+    Clean sections: existing .engl-out/ files are left as-is.
+    Dirty sections: files are overwritten.
+
+PHASE 2 — TARGET COMPILATION  (.engl-out/ → runnable app)
+  Run by the programmer or triggered via grade paper in the REPL (Section 10).
+  next dev / next build, expo start / expo build, tsc, xcodebuild, etc.
+
+
+--------------------------------------------------------------------------------
+7. CACHE
+--------------------------------------------------------------------------------
+
+  .engl-cache/
+  ├── manifest.json
+  └── sections/
+       └── <file>__<section>.json
+
+Per-section entry:
+  {
+    "hash": "<sha256 of raw prose body>",
+    "sectionType": "view",
+    "transpiledCode": "...",
+    "interface": { "exports": [...], "signatures": [...] },
+    "dependencies": ["models/User"],
+    "transpiledAt": "<ISO timestamp>"
+  }
+
+Commit .engl-cache/ to VCS. Gitignore .engl-out/.
+
+
+--------------------------------------------------------------------------------
+8. HOW THE PARSER READS YOUR PROSE
+--------------------------------------------------------------------------------
+
+The parser is a generous reader. It extracts signal when present and passes
+everything else as raw prose. Nothing is required.
+
+HEADINGS:
+  Title: <name> [as <type>]   # <name>   ## <name>
+  Section: <name>             <Name>:    (capitalized line ending in colon)
+
+TYPE HINTS (optional, inline):
+  [String]  [Number]  [Boolean]  [List of X]  [Optional X]  [Map of X to Y]
+
+ANNOTATIONS (either style):
+  @async / "this is asynchronous" / "runs asynchronously"
+  @server / "this runs on the server" / "server-side only"
+  @client / "this runs in the browser" / "client-side"
+  @pure   / "this has no side effects" / "pure function"
+  @deprecated / "this is deprecated"
+
+REFERENCES:
+  (FileName)  (path/to/File)  (File.Section)  (@package)
+  Unparenthesized names matching known sections are soft-resolved.
+
+LISTS:   - dash items,  1. numbered items,  key: value pairs
+STATE:   "keeps track of"  "remembers"  "stores"  "holds"  "tracks whether"
+CONDITIONS:  "if X, Y"  "when X, Y"  "unless X, Y"  "otherwise, Y"
+SEQUENCES:   "first"  "then"  "next"  "after that"  "finally"
+
+
+--------------------------------------------------------------------------------
+9. SYNTAX HIGHLIGHTING
+--------------------------------------------------------------------------------
+
+.engl files support syntax highlighting in editors via a language grammar
+(TextMate / LSP). The goal of highlighting is to make the document's structure
+visible at a glance without cluttering the reading experience. Prose stays
+neutral. Only structural elements get color.
+
+9.1 TOKEN CATEGORIES & COLORS
+
+  The reference palette below uses semantic names. Editor themes may remap
+  colors freely — these are recommended defaults for a light theme.
+
+  SECTION_HEADING
+    What:   The full heading line (Title:, #, ##, Section:, or Name:)
+    Color:  Bold, accent color (e.g. deep blue or indigo)
+    Why:    Headings are the primary structure of a document. They should
+            stand out the way chapter titles do in a book.
+
+  SECTION_TYPE
+    What:   The type keyword following "as" in a heading ("view", "model",
+            "action", "route", "test", "paragraph")
+    Color:  Muted teal or green, same line as heading
+    Why:    A secondary annotation — visible but not dominant.
+
+  REFERENCE
+    What:   Anything inside parentheses that resolves as a file, section,
+            or package reference: (UserCard), (models/User), (@stripe)
+    Color:  Underlined, medium blue (similar to a hyperlink)
+    Why:    References are the connective tissue of the program. Treating
+            them like links makes the dependency structure readable.
+
+  ANNOTATION_FORMAL
+    What:   @-prefixed annotations: @async, @server, @client, @pure,
+            @deprecated, @param, @returns
+    Color:  Muted orange or amber
+    Why:    Annotations modify behavior but are secondary to prose.
+            They should be visible but not distracting.
+
+  ANNOTATION_NATURAL
+    What:   Recognized natural-language annotation phrases:
+            "this runs on the server", "this is asynchronous",
+            "this has no side effects", "this is deprecated",
+            "runs in the browser", "server-side only", "client-side"
+    Color:  Same muted orange as ANNOTATION_FORMAL, italic
+    Why:    Visually consistent with formal annotations since they
+            have the same meaning. Italic distinguishes them as prose.
+
+  TYPE_HINT
+    What:   [Type] expressions: [String], [Number], [List of User],
+            [Optional String], [Map of String to Number]
+    Color:  Soft purple or violet
+    Why:    Types are optional and supplementary. A calm color keeps
+            them readable without drawing focus away from prose.
+
+  LIST_MARKER
+    What:   Leading dashes (- ) and numerals (1. ) in list items
+    Color:  Light grey or muted foreground
+    Why:    The marker is structural, not semantic. Dimming it lets
+            the list content read clearly.
+
+  LABEL_KEY
+    What:   The key in a labeled key: value pair on its own line
+    Color:  Medium grey, slightly bold
+    Why:    Distinguishes the field name from its prose description.
+
+  SEPARATOR
+    What:   Horizontal rules used as section dividers (--- or ===)
+    Color:  Light grey, rendered as a faint line if the editor supports it
+    Why:    Visual breathing room between sections.
+
+  INCLUDE_KEYWORD
+    What:   The word "include" in an include directive (include (file))
+    Color:  Same as ANNOTATION_FORMAL (muted orange)
+    Why:    An include is a structural directive, similar to an annotation.
+
+  PROSE (everything else)
+    What:   All body text that doesn't match any of the above
+    Color:  Default foreground (no highlight)
+    Why:    Prose is the primary content of the file. It should look
+            like reading a document, not reading code.
+
+9.2 EXAMPLE (annotated)
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  [HEADING bold blue]  Title: User Card  [TYPE teal] as view     │
+  │                                                                 │
+  │  Shows a single [REF blue underline](User)'s name and email.   │
+  │  [ANNO orange italic]This runs in the browser.                 │
+  │                                                                 │
+  │  The card has a white background and rounded corners. It        │
+  │  accepts a [TYPE purple][User] as a prop.                       │
+  │                                                                 │
+  │  Fields:                                                        │
+  │  [MARKER grey]- name: shown in large bold text                 │
+  │  [MARKER grey]- email: shown below the name in smaller text    │
+  │                                                                 │
+  │  [SEP grey]---                                                  │
+  │                                                                 │
+  │  [HEADING bold blue]  Title: Fetch User  [TYPE teal] as action  │
+  │  [ANNO orange]@async                                            │
+  │  [ANNO orange]@server                                           │
+  │                                                                 │
+  │  Given a user id, return the matching (User) from the database. │
+  └─────────────────────────────────────────────────────────────────┘
+
+9.3 GRAMMAR FILE
+
+  The highlighting grammar is distributed as:
+    - A TextMate grammar (engl.tmLanguage.json) for VS Code and editors
+      that support TextMate grammars
+    - A Tree-sitter grammar (grammar.js) for Neovim, Helix, and others
+
+  Scope names follow the TextMate convention:
+    entity.name.section.engl          — SECTION_HEADING
+    storage.type.section.engl         — SECTION_TYPE
+    variable.other.reference.engl     — REFERENCE
+    keyword.control.annotation.engl   — ANNOTATION_FORMAL
+    comment.line.annotation.engl      — ANNOTATION_NATURAL
+    support.type.hint.engl            — TYPE_HINT
+    punctuation.definition.list.engl  — LIST_MARKER
+    variable.other.label.engl         — LABEL_KEY
+    meta.separator.engl               — SEPARATOR
+    keyword.control.include.engl      — INCLUDE_KEYWORD
+
+
+--------------------------------------------------------------------------------
+10. THE REPL
+--------------------------------------------------------------------------------
+
+The engl REPL is an interactive shell for working with .engl projects. It is
+the primary interface for compiling and running your project. Start it from
+the project root:
+
+  $ engl
+
+This opens the REPL prompt:
+
+  engl>
+
+The REPL maintains session state: which file has been submitted for
+compilation, whether that compilation succeeded, and what platform the
+project is targeting. This state persists for the duration of the session.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+10.1 COMMANDS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+SUBMIT <file>
+  Transpiles a .engl file (and all its dependencies) into target-language
+  source code in .engl-out/. This is Phase 1 of the build.
+
+  Usage:
+    engl> submit main.engl
+    engl> submit components/UserCard.engl
+    engl> submit                           (submits the entrypoint from config)
+
+  The file argument is the path to a .engl file relative to the project root.
+  If omitted, the entrypoint defined in english.config.json is used.
+
+  While compiling, the REPL shows per-section progress:
+
+    engl> submit main.engl
+    Submitting main.engl...
+      compiling  models/User             ✓
+      compiling  actions/fetchUser       ✓
+      compiling  components/UserCard     ✓
+      compiling  app/page                ✓
+    Paper submitted. Run "grade paper" to build and run.
+
+  If a section fails validation after retries, it is flagged inline:
+
+      compiling  components/UserCard     ⚠  written with warnings
+
+  The REPL always completes submit even when warnings are present.
+  The submitted file is stored in session state for use by grade paper.
+
+  On incremental runs (subsequent submits of the same or a related file):
+
+    engl> submit main.engl
+    Submitting main.engl...
+      cached     models/User             -
+      cached     actions/fetchUser       -
+      compiling  components/UserCard     ✓  (changed)
+      cached     app/page               recompiling... ✓  (dependency changed)
+    Paper submitted. Run "grade paper" to build and run.
+
+---
+
+GRADE PAPER
+  Builds and runs the project using the target platform's toolchain.
+  This is Phase 2 of the build. Requires a successfully submitted file.
+
+  Usage:
+    engl> grade paper
+
+  If nothing has been submitted in this session:
+
+    engl> grade paper
+    No paper to grade. Run "submit <file>" first.
+
+  If a submit was run but produced only warnings and the user wants to
+  proceed anyway, grade paper runs regardless and lets the toolchain decide.
+
+  When grade paper runs, the REPL launches the target toolchain and streams
+  its output. On success, it prints a final line telling the programmer where
+  to find the running app:
+
+  WEB (Next.js):
+    engl> grade paper
+    Grading...
+    [ next build / next dev output streamed here ]
+
+    See paper at http://localhost:3000
+
+  MOBILE (Expo / React Native):
+    engl> grade paper
+    Grading...
+    [ expo start output streamed here ]
+
+    See paper on iOS Simulator
+    See paper on Android Emulator
+    See paper on iOS Simulator  ·  Android Emulator
+
+    If a physical device is connected:
+    See paper on iPhone (Evan's iPhone)
+
+  MOBILE (Native — iOS):
+    engl> grade paper
+    Grading...
+    [ xcodebuild output streamed here ]
+
+    See paper on iPhone 15 Simulator
+
+  MOBILE (Native — Android):
+    engl> grade paper
+    Grading...
+    [ gradle output streamed here ]
+
+    See paper on Pixel 7 Emulator
+
+  API / CLI:
+    engl> grade paper
+    Grading...
+    [ tsc + node output streamed here ]
+
+    See paper at http://localhost:8080
+
+  DESKTOP (Tauri / Electron):
+    engl> grade paper
+    Grading...
+    [ build output streamed here ]
+
+    See paper in desktop window
+
+  If the target toolchain fails (e.g. a TypeScript error in .engl-out/):
+
+    engl> grade paper
+    Grading...
+    [ toolchain error output ]
+
+    Could not grade paper. Check the errors above.
+    Tip: run "submit --clean" to retranspile from scratch.
+
+---
+
+OTHER REPL COMMANDS
+
+  status
+    Shows the current session state: what was submitted, when, which sections
+    are clean vs dirty, and whether a graded app is running.
+
+    engl> status
+    Submitted:   main.engl  (2 minutes ago)
+    Running:     http://localhost:3000
+    Sections:    6 clean, 0 dirty
+
+  retract
+    Stops the running app (if any) and clears the current submitted state.
+    The next grade paper will say "No paper to grade."
+
+    engl> retract
+    Paper retracted. App stopped.
+
+  resubmit
+    Re-runs submit on the last submitted file. Shorthand for re-transpiling
+    after you've made edits.
+
+    engl> resubmit
+    Resubmitting main.engl...
+    [ same as submit main.engl ]
+
+  clean
+    Clears the .engl-cache/ and .engl-out/ directories. The next submit
+    will retranspile everything from scratch.
+
+    engl> clean
+    Cache and output cleared.
+
+  explain <section>
+    Shows how the compiler interpreted a specific section — the structured
+    hints extracted from the prose, the LLM prompt that was sent, and
+    the transpiled output.
+
+    engl> explain UserCard
+    Section:   components/UserCard  (view)
+    Status:    clean (cached)
+    Hints:     state: ["menuOpen"], refs: ["User"], annotations: ["@client"]
+    Output:    .engl-out/components/UserCard.tsx
+
+  help
+    Lists all available commands.
+
+  exit / quit
+    Exits the REPL. Running apps are left running unless --stop is passed:
+      engl> exit --stop
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+10.2 REPL SESSION EXAMPLE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  $ engl
+  English v0.3.1  —  project: UserDirectory (web / nextjs)
+  Type "help" for available commands.
+
+  engl> submit
+  Submitting main.engl...
+    compiling  models/User             ✓
+    compiling  actions/fetchUser       ✓
+    compiling  components/UserCard     ✓
+    compiling  app/page                ✓
+  Paper submitted. Run "grade paper" to build and run.
+
+  engl> grade paper
+  Grading...
+  ▶ next dev
+
+  ready - started server on 0.0.0.0:3000, url: http://localhost:3000
+
+  See paper at http://localhost:3000
+
+  engl> status
+  Submitted:   main.engl  (just now)
+  Running:     http://localhost:3000
+  Sections:    4 clean, 0 dirty
+
+  [ programmer edits components/UserCard.engl ]
+
+  engl> resubmit
+  Resubmitting main.engl...
+    cached     models/User             -
+    cached     actions/fetchUser       -
+    compiling  components/UserCard     ✓  (changed)
+    cached     app/page               -
+  Paper submitted. Run "grade paper" to build and run.
+
+  engl> grade paper
+  Grading...
+  ▶ next dev
+
+  ready - started server on 0.0.0.0:3000, url: http://localhost:3000
+
+  See paper at http://localhost:3000
+
+  engl> retract
+  Paper retracted. App stopped.
+
+  engl> grade paper
+  No paper to grade. Run "submit <file>" first.
+
+  engl> exit
+
+
+--------------------------------------------------------------------------------
+11. CLI (NON-INTERACTIVE)
+--------------------------------------------------------------------------------
+
+These commands work outside the REPL for scripting and CI use:
+
+  engl build              — transpile all dirty sections (same as REPL submit)
+  engl build --clean      — clear cache, retranspile everything
+  engl build --verbose    — show LLM reasoning per section
+  engl run                — transpile + launch (same as submit then grade paper)
+  engl check              — check for broken references, no codegen
+  engl init               — scaffold a new project
+  engl watch              — watch .engl files and retranspile on save
+  engl status             — show clean/dirty status for all sections
+
+
+--------------------------------------------------------------------------------
+12. FORMAL SEMANTICS (LOOSE LAMBDA CALCULUS)
+--------------------------------------------------------------------------------
+
+12.1 TYPES
+
+  T ::= Prose | Code(L) | Interface | τ → τ | [τ] | τ? | Unit
+
+  All type annotations in .engl source are optional surface hints.
+  They are forwarded to the LLM as context only.
+
+12.2 TERMS
+
+  e ::= x                       variable (named section)
+      | prose(s)                 raw English text
+      | ref(f, s)                reference to section s in file f
+      | hint(τ, e)               optional type hint wrapping a term
+      | llm(e, ctx)              transpile prose e with context ctx → Code(L)
+      | cache(h, e)              use cached value if hash h unchanged, else eval e
+      | emit(e, path)            write Code(L) to .engl-out/path
+      | run(dir, platform)       invoke target toolchain on .engl-out/
+
+12.3 REDUCTION RULES
+
+  δ  llm(prose(s), ctx)  →  Code(generate(s, ctx))
+  η  hint(τ, e)          →  e    (τ forwarded into ctx of enclosing llm)
+  γ  cache(h, e)         →  cached_val(h)   if cache[h] valid
+     cache(h, e)         →  e               otherwise
+  ρ  ref(f, s)           →  interface_of(f, s)
+  ε  emit(Code(c), path) →  write(c, ".engl-out/" ++ path);  Unit
+  κ  run(dir, platform)  →  exec(toolchain(platform), dir);  RunResult
+
+12.4 REPL STATE MACHINE
+
+  The REPL models a state machine over three states:
+
+    IDLE ──[submit <file>]──► SUBMITTED ──[grade paper]──► RUNNING
+      ▲                           │                           │
+      └──────[retract]────────────┴───────[retract]───────────┘
+
+  IDLE:       No paper submitted. grade paper prints "No paper to grade."
+  SUBMITTED:  A file has been transpiled. grade paper runs the toolchain.
+              On success → RUNNING. On failure → stays SUBMITTED.
+  RUNNING:    App is live. submit re-transpiles and updates .engl-out/.
+              grade paper re-runs the toolchain to pick up changes.
+              retract stops the app and returns to IDLE.
+
+  Formally:
+    State ::= Idle | Submitted(file, sections) | Running(file, sections, url)
+
+    transition(Idle,           submit(f))      = Submitted(f, transpile(f))
+    transition(Submitted(f,_), grade_paper)    = Running(f, _, launch(f))
+                                               | Submitted(f,_)  on failure
+    transition(Running(f,s,_), submit(f'))     = Running(f', transpile(f'), url)
+    transition(Running(_,_,_), retract)        = Idle
+    transition(Submitted(_,_), retract)        = Idle
+    transition(Idle,           grade_paper)    = Idle  + print "No paper to grade."
+
+
+--------------------------------------------------------------------------------
+13. EXAMPLE .engl PROGRAM
+--------------------------------------------------------------------------------
+
+=== file: models/User.engl ===
+
+# User
+
+A user has an id, a name, an email address, and a role. The role can be either
+"admin" or "member". Users also have a creation date.
+
+
+=== file: actions/fetchUser.engl ===
+
+# Fetch User
+
+Given a user's id, look them up in the database and return their full (User)
+record. If no user exists with that id, return null. This runs on the server.
+
+
+=== file: components/UserCard.engl ===
+
+# User Card as view
+
+Shows a single (User)'s information in a card. Displays their name at the top
+in large text, their email below it, and a small badge for their role.
+Admin users get a gold badge, members get a grey one.
+
+The card has a white background, rounded corners, and a soft shadow.
+
+
+=== file: app/page.engl ===
+
+# Users Page as route
+
+The main page at "/users". Fetches all users using (fetchUser) and shows them
+in a responsive grid, one (UserCard) per user. If there are no users, show
+"No users yet." in the center of the page.
+
+
+=== REPL SESSION ===
+
+  $ engl
+  English v0.3.1  —  project: UserDirectory (web / nextjs)
+
+  engl> submit
+  Submitting main.engl...
+    compiling  models/User             ✓
+    compiling  actions/fetchUser       ✓
+    compiling  components/UserCard     ✓
+    compiling  app/page                ✓
+  Paper submitted. Run "grade paper" to build and run.
+
+  engl> grade paper
+  Grading...
+  ▶ next dev
+
+  ready - started server on 0.0.0.0:3000, url: http://localhost:3000
+
+  See paper at http://localhost:3000
+
+
+--------------------------------------------------------------------------------
+14. FUTURE DIRECTIONS
+--------------------------------------------------------------------------------
+
+WATCH MODE IN REPL
+  A watch command that monitors .engl files for changes and automatically
+  resubmits, then live-reloads the running app. The programmer just writes
+  and the app updates.
+
+  engl> watch
+  Watching for changes. Edit your .engl files.
+  [ components/UserCard.engl changed ]
+    recompiling  components/UserCard   ✓
+  App updated at http://localhost:3000
+
+NATURAL LANGUAGE REFERENCES
+  Resolve section names by similarity rather than exact match, so writing
+  "the user card" finds "User Card" automatically.
+
+MULTI-TARGET OUTPUT
+  One .engl source tree generates a web app and a mobile app simultaneously.
+  grade paper web  /  grade paper mobile  to run each target.
+
+ENGL STANDARD LIBRARY
+  Pre-written .engl files for auth, payments, file uploads, etc.
+  Referenced as (@engl/auth), (@engl/stripe).
+
+EDITOR TOOLING
+  VS Code extension: split pane (prose left, transpiled code right),
+  reference completion when typing (, go-to-transpiled-code from headings.
+
+BIDIRECTIONAL FLOW
+  Edit .engl-out/ code manually and sync the change back to the .engl prose
+  as a natural-language description of what changed.
+
+================================================================================
+  END OF SPECIFICATION v2.3
+================================================================================

@@ -1,0 +1,973 @@
+================================================================================
+  ENGLISH LANGUAGE (.engl) — SPECIFICATION v2.5
+================================================================================
+
+Changes from v2.4:
+  - The Ralph Loop now closes over the entire build, not just transpilation.
+    Phase 1 (transpile) and Phase 2 (target toolchain) are no longer sequential
+    stages — they are iterations of one unified loop.
+  - If the target toolchain fails, its errors are parsed, mapped back to the
+    .engl sections that produced the broken generated files, and those sections
+    are re-queued into the Ralph Loop with the error as additional context.
+  - This handles the case where all individually-changed sections produce valid
+    code, but cross-section type/interface mismatches cause the build to fail
+    (e.g. a section changes its output shape and a cached section that depends
+    on it now passes the wrong type).
+  - New concept: build-error-dirty — a section re-queued not because its prose
+    changed, but because the toolchain reported errors in its generated output.
+  - New config field: maxBuildLoopIterations — guards against infinite loops.
+  - Updated build-plan.json schema to track build-error-dirty sections.
+  - Updated REPL output and state machine to reflect the unified loop.
+  - Updated formal semantics to model the feedback loop.
+  [v2.5 edit] Added two-way source map (.engl-cache/source-map.json) that
+    maps every .engl section to its generated output file(s) and every
+    generated file back to its source section. The Ralph Loop uses this map
+    to instantly resolve toolchain error file paths to the sections that need
+    to be re-queued, without scanning the cache or the source tree.
+
+--------------------------------------------------------------------------------
+1. OVERVIEW & PHILOSOPHY
+--------------------------------------------------------------------------------
+
+English (.engl) is a programming language where the source code is an essay.
+You write sections and paragraphs describing what you want your app to do, and
+the compiler turns that into working code.
+
+The central design principle of .engl is:
+
+  The programmer should never be thinking about syntax while writing.
+  They should be thinking about their app.
+
+.engl has no required syntax beyond section headings. Everything else — types,
+annotations, parameter names, return values, data shapes — is inferred by the
+LLM from the prose you write.
+
+Build model:
+  submit      — Full build via the Ralph Loop (transpile + compile, with
+                error feedback between rounds). Produces a runnable artifact.
+  grade paper — Execute the already-built artifact.
+
+
+--------------------------------------------------------------------------------
+2. FILE FORMAT
+--------------------------------------------------------------------------------
+
+Source files use the .engl extension. Plain .txt files are also accepted.
+Files are UTF-8 text.
+
+Every .engl project has a config file at the project root:
+  english.config.json  (see Section 5)
+
+Project directory layout:
+
+  my-app/
+  ├── english.config.json
+  ├── main.engl
+  ├── models/
+  │    └── User.engl
+  ├── actions/
+  │    └── fetchUser.engl
+  ├── components/
+  │    └── UserCard.engl
+  ├── .engl-cache/            <- compiler cache (commit to VCS)
+  │    ├── manifest.json
+  │    ├── source-map.json    <- two-way section ↔ generated file mapping
+  │    ├── build-plan.json
+  │    ├── build-errors/
+  │    └── sections/
+  └── .engl-out/              <- transpiled source (gitignore)
+
+
+--------------------------------------------------------------------------------
+3. SECTIONS & HEADINGS
+--------------------------------------------------------------------------------
+
+A heading names a section. Any of these styles are valid:
+
+  Title: User Profile Card
+  Title: User Profile Card as view
+  # User Profile Card
+  ## User Profile Card
+  Section: User Profile Card
+  User Profile Card:
+
+SECTION TYPES (optional — LLM infers if omitted):
+
+  as view        — a UI component
+  as model       — a data shape
+  as action      — something that does work (API call, DB write, etc.)
+  as route       — a page or URL endpoint
+  as test        — expected behavior / test cases
+  as paragraph   — general logic (default)
+
+Sections are separated by blank lines, a new heading, or --- / === dividers.
+
+
+--------------------------------------------------------------------------------
+4. WRITING THE BODY
+--------------------------------------------------------------------------------
+
+The body of a section is just writing. No required constructs.
+
+4.1 REFERENCES
+  Put a filename or section name in parentheses to declare a dependency:
+    (UserCard)  (components/Nav)  (UserProfile.Fetch)  (@stripe/stripe-js)
+
+4.2 LISTS
+  Dash lists, numbered lists, and key: value pairs are all recognized.
+  Or just describe the list in prose — both work.
+
+4.3 TYPES
+  Always optional. Drop a [Type] hint if you want to be explicit.
+  The LLM infers types from context otherwise.
+
+4.4 LOGIC & STATE
+  Write conditions, sequences, and state in plain English:
+    If the user is not logged in, redirect to the login page.
+    This component keeps track of whether the menu is open.
+    First fetch the data, then render the list.
+
+4.5 ANNOTATIONS
+  Optional. Either style works:
+  Formal:   @async  @server  @client  @pure  @deprecated
+  Natural:  "this runs on the server"  "this is asynchronous"
+
+
+--------------------------------------------------------------------------------
+5. CONFIG FILE — english.config.json
+--------------------------------------------------------------------------------
+
+Minimal config:
+  {
+    "project": { "name": "MyApp" },
+    "target": { "platform": "web" }
+  }
+
+Full config:
+  {
+    "project": {
+      "name": "MyApp",
+      "description": "What this app does.",
+      "version": "0.1.0",
+      "entrypoint": "main.engl"
+    },
+    "target": {
+      "platform": "web",               // "web" | "mobile" | "api" | "cli" | "desktop"
+      "framework": "nextjs",           // inferred from platform if omitted
+      "language": "typescript",        // inferred from platform if omitted
+      "transpileDir": ".engl-out"
+    },
+    "mobile": {
+      "framework": "expo",
+      "platforms": ["ios", "android"]
+    },
+    "compiler": {
+      "model": "claude-opus-4-6",
+      "temperature": 0.2,
+      "verboseOutput": false,
+      "maxRetries": 2,                 // LLM retries per section per iteration
+      "maxBuildLoopIterations": 5      // max full Ralph Loop rounds before giving up
+    },
+    "cache": {
+      "enabled": true,
+      "dir": ".engl-cache"
+    },
+    "context": {
+      "globalRules": [
+        "Use Tailwind CSS for all styling.",
+        "Use TypeScript strict mode."
+      ]
+    }
+  }
+
+Platform defaults:
+  web     → Next.js, TypeScript
+  mobile  → Expo, TypeScript
+  api     → Node.js + Express, TypeScript
+  cli     → Node.js + Commander, TypeScript
+  desktop → Tauri, TypeScript
+
+
+--------------------------------------------------------------------------------
+6. THE BUILD PIPELINE — THE UNIFIED RALPH LOOP
+--------------------------------------------------------------------------------
+
+submit performs a full build by running the Unified Ralph Loop: a single loop
+that alternates between transpiling sections (Phase 1) and running the target
+toolchain (Phase 2), feeding build errors back in as input to the next round
+of transpilation until either the build passes or the iteration limit is reached.
+
+  THE CORE INSIGHT
+
+  In v2.4, Phase 1 and Phase 2 were sequential: transpile all dirty sections,
+  then compile. If compilation failed, the build stopped and the programmer
+  had to intervene.
+
+  But a section can produce individually valid code and still cause the build
+  to fail. The most common case: a section changes its output shape (a function's
+  return type, a component's props, a model's fields), and a dependent section
+  was not re-queued because its own prose didn't change. The dependent section's
+  cached generated code still references the old interface — it was valid before,
+  but it breaks against the new version.
+
+  The Unified Ralph Loop solves this by treating the toolchain's error output as
+  input to the next transpilation round. Sections are not considered "done" until
+  the entire build passes. The loop continues until there are no more errors or
+  the iteration limit is hit.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+THE UNIFIED RALPH LOOP — FULL ALGORITHM
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Before the loop begins:
+  1. Parse all .engl files → build ASTs
+  2. Resolve dependency graph → topological sort of all sections
+  3. Compute initial dirty set:
+       - First compile: all sections
+       - Incremental: prose-changed sections + interface-propagated dependents
+  4. Write initial build-plan.json to .engl-cache/
+
+OUTER LOOP  (repeat until build passes or maxBuildLoopIterations reached):
+
+  ── INNER LOOP: transpile all currently-dirty sections ──────────────────────
+
+  WHILE pending_sections is not empty:
+
+    RALPH LOOP ITERATION (one section, fresh LLM context):
+      - Read build-plan.json → pick next pending section
+      - Load section AST + raw prose from .engl source
+      - Load dependency interfaces from .engl-cache/sections/
+        (disk read — no prior LLM context carried over)
+      - If section is build-error-dirty: also load its build errors
+        from .engl-cache/build-errors/<file>__<section>.txt
+      - Build LLM prompt:
+          1. Platform context (language, framework, globalRules)
+          2. Dependency interfaces from cache
+          3. Section structured hints (annotations, lists, type hints, state)
+          4. Section raw prose body
+          5. [if build-error-dirty] The exact toolchain error lines referencing
+             this section's generated file, with a note that the current
+             generated code produced these errors and must be fixed
+      - Call LLM → transpiled code + interface summary
+      - Validate (syntax check, import check); retry up to maxRetries
+        within this same fresh context on failure
+      - Write to .engl-out/<path> and .engl-cache/sections/<entry>.json
+      - Mark done in build-plan.json; exit this iteration's context
+
+  END INNER LOOP (all pending sections transpiled for this round)
+
+  ── PHASE 2: run the target toolchain ───────────────────────────────────────
+
+  Run the target toolchain (next build, tsc, expo export, etc.) against
+  .engl-out/.
+
+  IF toolchain succeeds:
+    → Build passes. Exit outer loop. submit completes successfully.
+
+  IF toolchain fails:
+    → Parse the error output into a list of (file_path, line, message) tuples.
+    → For each error, look up file_path in source-map.json under "generated →
+      section" to instantly resolve it to the .engl section that produced it.
+      This is an O(1) lookup — no scanning of source files or cache entries.
+    → For each implicated section:
+        - Write the full error lines to .engl-cache/build-errors/<file>__<section>.txt
+        - Mark the section as build-error-dirty in build-plan.json
+    → Additionally apply interface propagation: if section S is build-error-dirty
+      and re-transpiling S might change its interface, look up S's reverse
+      dependents via the "section → generated" direction of source-map.json to
+      find all sections that import from S's generated file, and mark those
+      sections as build-error-dirty too.
+    → Increment outer loop iteration counter.
+    → If iteration counter >= maxBuildLoopIterations:
+        Report failure. List remaining errors and the sections that couldn't
+        be fixed automatically. Exit with BUILD_FAIL state.
+    → Otherwise: continue outer loop with the new dirty set.
+
+END OUTER LOOP
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+DIRTY SECTION TYPES
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+A section can be dirty for one of two reasons. Both result in a Ralph Loop
+iteration, but the LLM prompt differs:
+
+  PROSE-DIRTY
+    The section's prose body changed (hash mismatch) or it was never compiled.
+    Prompt: standard context — platform, dependencies, hints, raw prose.
+    The LLM generates fresh code from the prose intent.
+
+  BUILD-ERROR-DIRTY
+    The section's prose did not change, but the target toolchain reported errors
+    in the generated code it produced. This happens when:
+      - A dependency changed its interface (returned type, prop shape, etc.)
+        and the section's cached code uses the old interface.
+      - The LLM previously generated code that passes individual syntax checks
+        but is incompatible with the rest of the project.
+    Prompt: standard context PLUS the exact toolchain error output for this
+    section's generated file. The LLM is asked to fix the generated code to
+    resolve those specific errors, staying true to the original prose intent.
+
+  INTERFACE-PROPAGATED-DIRTY
+    A section that this section depends on was prose-dirty or build-error-dirty
+    and its interface changed after regeneration. Even if this section's prose
+    and its own generated code were fine, it must be re-transpiled to match
+    the new interface of its dependency.
+    Prompt: standard context. The updated dependency interface in the cache
+    is automatically included, so the LLM generates code against the new shape.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+EXAMPLE: INTERFACE CHANGE SCENARIO
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+Setup:
+  models/User.engl      ← User model (id, name, email, role)
+  actions/fetchUser.engl ← depends on User
+  components/UserCard.engl ← depends on User
+  app/page.engl         ← depends on fetchUser and UserCard
+
+The programmer edits models/User.engl to add an "avatarUrl" field.
+
+  ROUND 1 — Initial dirty set:
+    Prose-dirty:              models/User  (hash changed)
+    Interface-propagated:     actions/fetchUser, components/UserCard
+                              (both depend on User)
+    Prose-dirty-propagated:   app/page  (depends on fetchUser + UserCard,
+                              which are both dirty)
+
+    Inner loop transpiles all four sections. Each in a fresh context.
+    User's new interface now includes avatarUrl.
+    fetchUser, UserCard, and app/page all regenerated against the new User.
+
+  Phase 2 runs: toolchain succeeds. Build passes in Round 1.
+
+  → No build errors needed. Loop exits after one round.
+
+Now a different scenario: the programmer only edits models/User.engl, but
+the interface propagation to UserCard is missed because UserCard's dependency
+on User was implicit (no parenthetical reference, just prose).
+
+  ROUND 1:
+    Prose-dirty:   models/User  (transpiled, new interface written to cache)
+    No other sections detected as dirty (UserCard had no explicit ref).
+
+  Phase 2 runs: tsc reports an error in .engl-out/components/UserCard.tsx:
+    "Property 'avatarUrl' does not exist on type 'User'"  ← old User shape
+
+  ROUND 2:
+    Build-error-dirty:  components/UserCard
+    (error text written to .engl-cache/build-errors/components__UserCard.txt)
+
+    Inner loop re-transpiles UserCard in a fresh context, with:
+      - The updated User interface from cache
+      - The exact tsc error as part of the prompt
+
+    UserCard is regenerated. It now uses the new User shape.
+
+  Phase 2 runs again: build passes.
+
+  → Loop exits after two rounds. Programmer never had to intervene.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+LOOP TERMINATION GUARANTEE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+The outer loop is bounded by maxBuildLoopIterations (default: 5). In practice,
+the loop almost always terminates in 1–2 rounds because:
+  - Round 1 handles all prose-dirty and interface-propagated sections.
+  - Round 2 handles any build-error-dirty sections that Round 1 missed.
+  - Round 3+ should be rare — it would mean a section's LLM-regenerated fix
+    introduced a new error in another section.
+
+If the loop hits maxBuildLoopIterations without a clean build, submit reports
+the remaining errors and which sections could not be automatically resolved.
+The programmer can then inspect those sections with engl explain and either
+refine the prose or investigate the generated code in .engl-out/.
+
+
+--------------------------------------------------------------------------------
+7. CACHE
+--------------------------------------------------------------------------------
+
+  .engl-cache/
+  ├── manifest.json            <- compiler version + config fingerprint
+  ├── source-map.json          <- two-way section ↔ generated file mapping
+  ├── build-plan.json          <- Ralph Loop progress
+  ├── build-errors/            <- toolchain error output per section (transient)
+  │    └── <file>__<section>.txt
+  └── sections/
+       └── <file>__<section>.json
+
+manifest.json:
+  {
+    "compilerVersion": "0.5.0",
+    "configHash": "<sha256 of english.config.json>",
+    "targetLanguage": "typescript",
+    "framework": "nextjs",
+    "lastFullBuild": "<ISO timestamp>"
+  }
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+source-map.json — THE TWO-WAY MAPPING
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  source-map.json stores two indexes that the Ralph Loop uses to resolve
+  toolchain errors to sections without scanning any files.
+
+  FORWARD INDEX  "section → generated"
+    Given a section identifier, returns the file(s) it emits to in .engl-out/.
+    Used when re-emitting a section after re-transpilation, and when computing
+    reverse-dependency propagation after an interface change.
+
+  REVERSE INDEX  "generated → section"
+    Given a generated file path (exactly as it appears in a toolchain error),
+    returns the section that produced it.
+    This is the primary lookup used when a Phase 2 build fails: every error
+    tuple (file_path, line, message) is resolved to a section in O(1) time
+    by looking up file_path in this index.
+
+  Full schema:
+
+  {
+    "forward": {
+      "models/User": {
+        "sourceFile":    "models/User.engl",
+        "sectionName":   "User",
+        "sectionType":   "model",
+        "generatedFiles": [".engl-out/models/User.ts"]
+      },
+      "actions/fetchUser": {
+        "sourceFile":    "actions/fetchUser.engl",
+        "sectionName":   "Fetch User",
+        "sectionType":   "action",
+        "generatedFiles": [".engl-out/actions/fetchUser.ts"]
+      },
+      "components/UserCard": {
+        "sourceFile":    "components/UserCard.engl",
+        "sectionName":   "User Card",
+        "sectionType":   "view",
+        "generatedFiles": [".engl-out/components/UserCard.tsx"]
+      },
+      "app/page": {
+        "sourceFile":    "app/page.engl",
+        "sectionName":   "Users Page",
+        "sectionType":   "route",
+        "generatedFiles": [".engl-out/app/page.tsx"]
+      }
+    },
+
+    "reverse": {
+      ".engl-out/models/User.ts":              "models/User",
+      ".engl-out/actions/fetchUser.ts":        "actions/fetchUser",
+      ".engl-out/components/UserCard.tsx":     "components/UserCard",
+      ".engl-out/app/page.tsx":               "app/page"
+    }
+  }
+
+  WHEN IT IS WRITTEN AND UPDATED:
+    - Written fresh at the start of every submit, before the Ralph Loop begins.
+    - Updated incrementally after each Ralph Loop iteration: if a section's
+      emit path changes (rare — only if the section type changes), both the
+      forward and reverse entries are updated atomically.
+    - If a .engl file is deleted or renamed, its entries are removed.
+    - The reverse index always contains every file currently in .engl-out/,
+      so any toolchain error can be traced back to a section.
+
+  MULTI-SECTION FILES:
+    A single .engl file can contain multiple sections (separated by headings).
+    If two sections in the same file emit to separate generated files, each
+    gets its own forward entry under a qualified key (file/SectionName) and
+    its own reverse entry. If they emit to the same generated file (e.g. a
+    model and a helper in the same .ts file), the reverse entry points to the
+    primary section and the generated file entry lists both sections:
+
+    "reverse": {
+      ".engl-out/models/User.ts": {
+        "primarySection": "models/User",
+        "allSections": ["models/User", "models/UserHelpers"]
+      }
+    }
+
+    When the toolchain reports an error in that file, the loop re-queues all
+    sections listed under allSections.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+build-plan.json (written at submit start, updated every Ralph Loop iteration):
+  {
+    "submittedFile": "main.engl",
+    "round": 2,
+    "startedAt": "<ISO timestamp>",
+    "pending": [
+      { "section": "components/UserCard", "dirtyReason": "build-error" }
+    ],
+    "done": [
+      { "section": "models/User",          "dirtyReason": "prose-changed" },
+      { "section": "actions/fetchUser",    "dirtyReason": "interface-propagated" },
+      { "section": "app/page",             "dirtyReason": "interface-propagated" }
+    ],
+    "failed": []
+  }
+
+build-errors/<file>__<section>.txt:
+  Raw toolchain error lines referencing this section's generated file.
+  Written after a failed Phase 2 run. Deleted when the build passes.
+
+Per-section cache entry (.engl-cache/sections/):
+  {
+    "hash": "<sha256 of raw prose body>",
+    "sectionType": "view",
+    "generatedFile": ".engl-out/components/UserCard.tsx",  // forward pointer;
+                                                            // mirrors source-map.json
+    "transpiledCode": "...",
+    "interface": {
+      "exports": ["UserCard"],
+      "signatures": ["UserCard(props: { user: User }): JSX.Element"]
+    },
+    "dependencies": ["models/User"],
+    "transpiledAt": "<ISO timestamp>",
+    "lastDirtyReason": "build-error"   // "prose-changed" | "interface-propagated"
+                                       //   | "build-error" | "first-compile"
+  }
+
+  Note: generatedFile here mirrors the source-map.json forward index.
+  The source map is the authoritative lookup structure; this field is a
+  convenience for when a section entry is loaded in isolation.
+
+Full cache invalidation when: compilerVersion, configHash, targetLanguage,
+or framework changes. source-map.json is also rebuilt from scratch on full
+invalidation.
+
+Commit .engl-cache/ to VCS (including source-map.json).
+Gitignore .engl-out/ and .engl-cache/build-errors/.
+
+
+--------------------------------------------------------------------------------
+8. HOW THE PARSER READS YOUR PROSE
+--------------------------------------------------------------------------------
+
+The parser is a generous reader. It extracts signal when present and passes
+everything else as raw prose. Nothing is required. The parser never fails.
+
+HEADINGS:
+  Title: <name> [as <type>]   # <name>   ## <name>
+  Section: <name>             <Name>:
+
+TYPE HINTS (optional):
+  [String]  [Number]  [Boolean]  [List of X]  [Optional X]  [Map of X to Y]
+
+ANNOTATIONS (either style):
+  @async / "this is asynchronous"         @server / "this runs on the server"
+  @client / "this runs in the browser"    @pure / "this has no side effects"
+  @deprecated / "this is deprecated"
+
+REFERENCES:
+  (FileName)  (path/to/File)  (File.Section)  (@package)
+
+LISTS:        - dash,  1. numbered,  key: value pairs
+STATE:        "keeps track of"  "remembers"  "stores"  "tracks whether"
+CONDITIONS:   "if X, Y"  "when X, Y"  "unless X, Y"  "otherwise, Y"
+SEQUENCES:    "first"  "then"  "next"  "after that"  "finally"
+
+
+--------------------------------------------------------------------------------
+9. SYNTAX HIGHLIGHTING
+--------------------------------------------------------------------------------
+
+9.1 TOKEN CATEGORIES & COLORS
+
+  SECTION_HEADING     Bold accent (deep blue / indigo)
+  SECTION_TYPE        Muted teal  — the "as view" / "as model" etc.
+  REFERENCE           Underlined medium blue  — (FileName) in body text
+  ANNOTATION_FORMAL   Muted orange  — @async, @server, etc.
+  ANNOTATION_NATURAL  Muted orange, italic  — "this runs on the server"
+  TYPE_HINT           Soft purple  — [String], [List of User]
+  LIST_MARKER         Light grey  — leading - and 1.
+  LABEL_KEY           Medium grey, slightly bold  — key in key: value pairs
+  SEPARATOR           Light grey  — --- and ===
+  INCLUDE_KEYWORD     Muted orange  — "include" in include (file)
+  PROSE               Default foreground  — all other body text
+
+9.2 EXAMPLE
+
+  ┌─────────────────────────────────────────────────────────────────┐
+  │  [HEADING bold blue]  Title: User Card  [TYPE teal] as view     │
+  │                                                                 │
+  │  Shows a single [REF blue underline](User)'s name and email.   │
+  │  [ANNO orange italic] This runs in the browser.                │
+  │                                                                 │
+  │  Accepts a [TYPE purple][User] as a prop. White background,     │
+  │  rounded corners, soft shadow.                                  │
+  │                                                                 │
+  │  [MARKER grey]- name: shown in large bold text                 │
+  │  [MARKER grey]- email: shown below the name                    │
+  │                                                                 │
+  │  [SEP grey]---                                                  │
+  │                                                                 │
+  │  [HEADING bold blue]  Title: Fetch User  [TYPE teal] as action  │
+  │  [ANNO orange]@async  [ANNO orange]@server                      │
+  └─────────────────────────────────────────────────────────────────┘
+
+9.3 GRAMMAR FILES
+  engl.tmLanguage.json  — TextMate grammar (VS Code, Sublime, etc.)
+  grammar.js            — Tree-sitter grammar (Neovim, Helix, etc.)
+
+  TextMate scope names:
+    entity.name.section.engl          SECTION_HEADING
+    storage.type.section.engl         SECTION_TYPE
+    variable.other.reference.engl     REFERENCE
+    keyword.control.annotation.engl   ANNOTATION_FORMAL
+    comment.line.annotation.engl      ANNOTATION_NATURAL
+    support.type.hint.engl            TYPE_HINT
+    punctuation.definition.list.engl  LIST_MARKER
+    variable.other.label.engl         LABEL_KEY
+    meta.separator.engl               SEPARATOR
+    keyword.control.include.engl      INCLUDE_KEYWORD
+
+
+--------------------------------------------------------------------------------
+10. THE REPL
+--------------------------------------------------------------------------------
+
+  $ engl
+  engl>
+
+The REPL maintains session state: what was submitted, what round the loop is on,
+whether the last build passed, and whether the app is running.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+10.1 COMMANDS
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+SUBMIT <file>
+  Runs the Unified Ralph Loop: transpiles dirty sections, then builds, then
+  feeds build errors back in for another round if needed. Repeats until the
+  build passes or maxBuildLoopIterations is reached.
+
+  REPL output shows each round as it happens:
+
+    engl> submit
+    Submitting main.engl...
+
+    Round 1 — Transpiling (Ralph Loop):
+      [ 1 / 4 ]  models/User             ✓  prose changed
+      [ 2 / 4 ]  actions/fetchUser       ✓  interface propagated
+      [ 3 / 4 ]  components/UserCard     ✓  interface propagated
+      [ 4 / 4 ]  app/page                ✓  interface propagated
+
+    Round 1 — Building (next build)...
+    ✓ Build passed on round 1.
+
+    Paper submitted. Run "grade paper" to run the app.
+
+  Example with a build error caught and fixed in round 2:
+
+    engl> submit
+    Submitting main.engl...
+
+    Round 1 — Transpiling (Ralph Loop):
+      [ 1 / 2 ]  models/User             ✓  prose changed
+      [ 2 / 2 ]  app/page                ✓  interface propagated
+
+    Round 1 — Building (next build)...
+    ✗ Build failed. 1 error found.
+      components/UserCard.tsx — Property 'avatarUrl' does not exist on type 'User'
+
+    Round 2 — Transpiling (Ralph Loop):
+      [ 1 / 1 ]  components/UserCard     ✓  build error (fixed)
+
+    Round 2 — Building (next build)...
+    ✓ Build passed on round 2.
+
+    Paper submitted. Run "grade paper" to run the app.
+
+  If the loop hits maxBuildLoopIterations without passing:
+
+    Round 5 — Building (next build)...
+    ✗ Build still failing after 5 rounds. Giving up.
+
+    Could not resolve:
+      components/UserCard — type mismatch in User prop (see engl explain UserCard)
+
+    Paper could not be submitted. Fix the issues above and resubmit.
+
+---
+
+GRADE PAPER
+  Executes the already-built artifact. Requires a successful submit.
+
+  If nothing has been successfully built:
+    engl> grade paper
+    No paper to grade. Run "submit <file>" first.
+
+  On success:
+
+  WEB:      See paper at http://localhost:3000
+  MOBILE:   See paper on iOS Simulator
+            See paper on Android Emulator
+            See paper on iPhone (Evan's iPhone)   ← if device connected
+  API:      See paper at http://localhost:8080
+  DESKTOP:  See paper in desktop window
+
+---
+
+OTHER COMMANDS
+
+  status
+    engl> status
+    Submitted:   main.engl  (2 min ago)  ✓ build passed (2 rounds)
+    Running:     http://localhost:3000
+    Sections:    6 clean, 0 dirty, 0 failed
+
+  resubmit       Re-runs submit on the last submitted file.
+  retract        Stops the app, clears submitted state. grade paper → "No paper."
+  clean          Clears .engl-cache/ and .engl-out/. Next submit starts fresh.
+  explain <s>    Shows a section's hints, prompt, generated output, and why it
+                 was dirty (prose-changed / build-error / interface-propagated).
+  help           Lists all commands.
+  exit [--stop]  Exit REPL. --stop also kills the running app.
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+10.2 REPL STATE MACHINE
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  States:
+    IDLE          — nothing built. grade paper → "No paper to grade."
+    BUILDING(n)   — outer loop iteration n in progress.
+    BUILT         — loop exited cleanly. artifact ready.
+    BUILD_FAIL    — loop hit maxBuildLoopIterations. grade paper → "No paper."
+    RUNNING       — app is live.
+
+  Transitions:
+    IDLE         ──[submit]─────────────────► BUILDING(1)
+    BUILDING(n)  ──[round passes build]──────► BUILT
+    BUILDING(n)  ──[round fails, n < max]────► BUILDING(n+1)
+    BUILDING(n)  ──[round fails, n = max]────► BUILD_FAIL
+    BUILT        ──[grade paper]─────────────► RUNNING
+    RUNNING      ──[retract]─────────────────► IDLE
+    BUILD_FAIL   ──[retract / resubmit]──────► IDLE / BUILDING(1)
+    BUILT        ──[resubmit]────────────────► BUILDING(1)
+    RUNNING      ──[resubmit]────────────────► BUILDING(1)  (app keeps running;
+                                                             restarts on grade paper)
+    _            ──[grade paper from non-BUILT/RUNNING]──► _ + "No paper to grade."
+
+
+--------------------------------------------------------------------------------
+11. FORMAL SEMANTICS (LOOSE LAMBDA CALCULUS)
+--------------------------------------------------------------------------------
+
+11.1 TYPES
+
+  T ::= Prose | Code(L) | Interface | BuildResult | Artifact | τ → τ | [τ] | τ? | Unit
+
+  BuildResult ::= Pass(Artifact) | Fail(Errors)
+  Errors       ::= List of (FilePath × ErrorMessage)
+
+11.2 TERMS
+
+  e ::= x                              variable (named section)
+      | prose(s)                       raw English text
+      | ref(f, s)                      reference to section s in file f
+      | hint(τ, e)                     optional type hint (forwarded to LLM ctx)
+      | llm(e, ctx)                    transpile prose → Code(L)
+      | llm_fix(e, ctx, errors)        re-transpile with build errors as context
+      | cache(h, e)                    use cached value if hash unchanged
+      | emit(e, path, smap)            write Code(L) to .engl-out/path;
+                                       update source map smap with path → section
+      | build(dir, platform)           invoke toolchain → BuildResult
+      | run(artifact, platform)        execute artifact
+      | smap_lookup(smap, path)        reverse lookup: generated path → section id
+      | smap_rdeps(smap, section)      forward lookup: section → sections that
+                                       import its generated file (for propagation)
+      | ralph_loop(sections, smap, cache, n)  the unified loop (defined below)
+
+11.3 REDUCTION RULES
+
+  δ   llm(prose(s), ctx)          →  Code(generate(s, ctx))
+  δ'  llm_fix(Code(c), ctx, errs) →  Code(generate_fix(c, ctx, errs))
+                                      -- fresh context; given old code + errors
+  η   hint(τ, e)                  →  e   (τ added to ctx of enclosing llm/llm_fix)
+  γ   cache(h, e)                 →  cached_val(h)   if cache[h] valid
+      cache(h, e)                 →  e               otherwise
+  ρ   ref(f, s)                   →  interface_of(f, s)  from .engl-cache/
+  ε   emit(Code(c), path, smap)   →  write(c, ".engl-out/" ++ path);
+                                      update smap.reverse[path] = section;
+                                      update smap.forward[section].generatedFiles += path;
+                                      Unit
+  σ   smap_lookup(smap, path)     →  smap.reverse[path]         O(1) hash lookup
+  σ'  smap_rdeps(smap, section)   →  { s | smap.forward[s].generatedFiles
+                                           intersects imports(section) }
+  β   build(dir, platform)        →  exec(toolchain(platform), dir);  BuildResult
+  κ   run(a, platform)            →  exec(launcher(platform), a);  RunResult
+
+11.4 THE UNIFIED RALPH LOOP AS A FIXED-POINT COMPUTATION
+
+  ralph_loop(sections, smap, cache, n) =
+
+    -- Inner loop: transpile all dirty sections for this round
+    -- emit updates smap as a side effect on each write
+    let cache' = fold_left (transpile_section smap) cache sections
+
+    -- Phase 2: run the toolchain
+    in  match build(".engl-out/", platform) with
+
+        | Pass(artifact) →
+            artifact    -- done; fixed point reached
+
+        | Fail(errors) →
+            if n >= maxBuildLoopIterations
+            then  raise BuildLoopExhausted(errors)
+            else
+              -- Resolve each error's file path to a section via source map (O(1))
+              let error_dirty = { smap_lookup(smap, e.filePath) | e ∈ errors }
+              -- Find sections that import from error-dirty sections' generated files
+              let propagated  = ∪{ smap_rdeps(smap, s) | s ∈ error_dirty }
+              let new_dirty   = error_dirty ∪ propagated
+              -- Write per-section error text to cache for next round's prompts
+              let cache''     = write_build_errors(cache', errors, smap)
+              -- Recurse with new dirty set, updated source map, incremented round
+              ralph_loop(new_dirty, smap, cache'', n + 1)
+
+  transpile_section(smap, cache, s) =
+    let ctx  = load_context(s, cache)           -- from disk
+    let h    = hash(s.prose)
+    let code = match s.dirty_reason with
+               | ProseDirty   →  eval_fresh(cache(h, llm(prose(s.prose), ctx)))
+               | BuildError   →  eval_fresh(llm_fix(
+                                   Code(cache[s].transpiledCode),
+                                   ctx,
+                                   load_errors(s)))
+               | IfacePropag  →  eval_fresh(llm(prose(s.prose), ctx))
+                                 -- same prose, but ctx now has updated dep interfaces
+    let path = smap.forward[s].generatedFiles[0]   -- from source map
+    emit(code, path, smap)                          -- updates smap reverse index
+    write_cache(cache, s, code)
+
+  Key properties:
+    - eval_fresh starts a new LLM context window each call (no token history)
+    - load_context reads only from .engl-cache/ (disk), never from memory
+    - The loop terminates because each round either passes the build (done) or
+      produces a strictly smaller error set (sections are fixed once correct)
+    - In the worst case it terminates at n = maxBuildLoopIterations
+
+11.5 THERE ARE NO TYPE ERRORS IN .engl SOURCE
+
+  engl has no type checker for .engl files. Type hints are string annotations
+  passed as LLM context only. The target language's type checker (tsc, etc.)
+  runs as part of the Ralph Loop's Phase 2 step and is the correctness gate.
+  Errors it produces feed back into the loop rather than stopping the build.
+
+
+--------------------------------------------------------------------------------
+12. EXAMPLE .engl PROGRAM & REPL SESSION
+--------------------------------------------------------------------------------
+
+=== models/User.engl ===
+
+# User
+
+A user has an id, a name, an email, a role (either "admin" or "member"),
+and an avatar URL.
+
+
+=== actions/fetchUser.engl ===
+
+# Fetch User
+
+Given a user's id, look them up and return their (User) data. Return null if
+not found. Runs on the server.
+
+
+=== components/UserCard.engl ===
+
+# User Card as view
+
+Shows a (User)'s name, email, and avatar. Admins get a gold role badge,
+members get grey. White background, rounded corners, soft shadow.
+
+
+=== app/page.engl ===
+
+# Users Page as route
+
+Main page at "/users". Loads all users via (fetchUser), renders a grid of
+(UserCard) components. Shows "No users yet." if the list is empty.
+
+
+=== REPL SESSION (avatarUrl was just added to User) ===
+
+  $ engl
+  English v0.5.0  —  project: UserDirectory (web / nextjs)
+
+  engl> submit
+  Submitting main.engl...
+
+  Round 1 — Transpiling (Ralph Loop):
+    [ 1 / 2 ]  models/User             ✓  prose changed
+    [ 2 / 2 ]  app/page                ✓  interface propagated
+
+  Round 1 — Building (next build)...
+  ✗ Build failed. 1 error found.
+    components/UserCard.tsx:8 — Property 'avatarUrl' does not exist on type 'User'
+
+  Round 2 — Transpiling (Ralph Loop):
+    [ 1 / 1 ]  components/UserCard     ✓  build error (fixed)
+
+  Round 2 — Building (next build)...
+  ✓ Build passed on round 2.
+
+  Paper submitted. Run "grade paper" to run the app.
+
+  engl> grade paper
+  Starting app...
+  ▶ next start
+
+  See paper at http://localhost:3000
+
+
+--------------------------------------------------------------------------------
+13. CLI (NON-INTERACTIVE)
+--------------------------------------------------------------------------------
+
+  engl build              — full Unified Ralph Loop build
+  engl build --clean      — clear cache, rebuild from scratch
+  engl build --verbose    — show LLM reasoning per iteration and round
+  engl run                — build then run (submit + grade paper)
+  engl check              — check for broken references, no codegen
+  engl init               — scaffold a new project
+  engl watch              — watch .engl files, rebuild on change, relaunch
+
+
+--------------------------------------------------------------------------------
+14. FUTURE DIRECTIONS
+--------------------------------------------------------------------------------
+
+PARALLEL INNER LOOP
+  Sections with no dependencies between them can be transpiled concurrently
+  within the same round (separate LLM calls in parallel), with the loop
+  coordinating cache writes. Significant speedup on first compile of large
+  projects.
+
+WATCH MODE IN REPL
+  Monitors .engl files; automatically resubmits and restarts the app on change.
+
+NATURAL LANGUAGE REFERENCES
+  Resolve section names by similarity rather than exact match.
+
+MULTI-TARGET OUTPUT
+  grade paper web / grade paper mobile to run different targets.
+
+ENGL STANDARD LIBRARY
+  (@engl/auth), (@engl/stripe), etc. — pre-written .engl files for common
+  patterns.
+
+EDITOR TOOLING
+  VS Code split pane (prose ↔ generated code), reference completion,
+  go-to-transpiled-code, inline display of dirty reason per section heading.
+
+BIDIRECTIONAL FLOW
+  Edit .engl-out/ manually → sync the change back to .engl prose.
+
+================================================================================
+  END OF SPECIFICATION v2.5
+================================================================================

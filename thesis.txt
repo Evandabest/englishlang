@@ -1,0 +1,15 @@
+New Language - English (.engl)
+
+Config file - determines what type of project this is (web (for now default to nextjs project), mobile (native projects, configurable even further, if not specified, react native), more support coming later)
+
+The files are just going to be .engl files or .txt files
+
+AST has some keywords Title: and this title has different types, one of them being view -> just means frontend component, another type is just paragraph -> normal function
+
+You can reference different files by putting them in parenthesis (kind of like quoting  different texts)
+
+Here’s how compilation works: parser goes through the text and looks for those key words, maps them to the words following text in the paragraph or section. Takes those words, compiles different sections by asking LLM to generate code for that. The original state of the “code” (thats in English) is cached and when there is a change in the writing, only that part is recompiled, but if it is determined that some say input parameters are, then other parts of the code also need to be recompiled.
+
+I think we should still have some primitives like lists, which can just be labeling lists in English, come up with ways to represent other complex primitives, but I think this will be glossed over because of the English code generation. But users will have more granular control the more they split up their “Code”
+
+This is just the preliminary thoughts of this new language, flesh it out and generate lambda calculuses for this language
